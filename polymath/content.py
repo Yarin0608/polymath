@@ -1,0 +1,163 @@
+"""Sample content used in demo mode (no API key) and as fallbacks when a model reply can't be read."""
+
+SAMPLE_PLANS = {
+    "comm": {
+        "reading": {"title": "Bottom line up front",
+                    "summary": "Lead with the conclusion and the ask, then give supporting points in order of "
+                               "importance. Busy readers decide within two sentences whether to keep reading.",
+                    "takeaway": "Write the one sentence you want remembered first, then cut what doesn't support it."},
+        "prompt": {"task": "why free cash flow can matter more than net income",
+                   "audience": "a friend with no finance background", "limit": 80},
+    },
+    "soft": {
+        "reading": {"title": "What an API rate limit protects",
+                    "summary": "Rate limits cap how many requests a client may send in a time window. They protect "
+                               "shared capacity and cost. Well-behaved clients wait and retry with growing delays.",
+                    "takeaway": "On HTTP 429, back off exponentially instead of retrying at once."},
+        "quiz": [
+            {"q": "An API responds with HTTP 429. What does it mean?",
+             "options": ["The resource was not found", "Too many requests in the time window",
+                         "The server crashed", "The access token has expired"],
+             "answer": 1, "why": "429 is Too Many Requests. Wait, then retry with exponential backoff."},
+            {"q": "Which structure gives average O(1) lookup by key?",
+             "options": ["Linked list", "Sorted array", "Hash map", "Binary search tree"],
+             "answer": 2, "why": "A hash map jumps straight to a bucket by key. A sorted array needs O(log n) binary search."},
+            {"q": "What does git stash do?",
+             "options": ["Deletes uncommitted changes", "Shelves uncommitted changes so you can reapply them later",
+                         "Pushes commits to the remote", "Creates a new branch"],
+             "answer": 1, "why": "git stash saves work in progress; git stash pop brings it back."},
+        ],
+    },
+    "phys": {
+        "reading": {"title": "Progressive overload",
+                    "summary": "Strength improves when training load rises gradually: more reps, more weight or more "
+                               "time under tension, week over week. Jumps that are too large raise injury risk.",
+                    "takeaway": "Add one rep or five seconds per session, not ten."},
+        "targets": {"pushups": 30, "plank": 90, "squats": 45},
+    },
+    "lead": {
+        "reading": {"title": "Disagree and commit",
+                    "summary": "Teams move faster when people argue openly before a decision and back it fully "
+                               "afterwards. The leader's job is to make disagreement safe and the decision explicit.",
+                    "takeaway": "End every debate with the decision, its owner and the date to revisit it."},
+        "scenario": {
+            "situation": "Two senior engineers on your team disagree on which vendor to pick. The decision is due "
+                         "Friday, and each has come to you separately to argue their case.",
+            "options": [
+                {"text": "Pick the vendor you prefer and announce it on Friday.", "score": 45},
+                {"text": "Bring both into one meeting, have each argue the other's position, then decide and name "
+                         "the owner of the follow-up.", "score": 95},
+                {"text": "Ask them to keep discussing until they agree.", "score": 20},
+                {"text": "Send it to your manager because it has become contentious.", "score": 15},
+            ],
+            "debrief": "Hearing both cases together surfaces the trade-offs, and arguing the other side lowers "
+                       "entrenchment. Letting the deadline slip costs more than either vendor choice.",
+        },
+    },
+    "fin": {
+        "reading": {"title": "Free cash flow vs. net income",
+                    "summary": "Net income includes non-cash items and accrual timing. Free cash flow, operating cash "
+                               "flow minus capital expenditure, is the cash a business can actually reinvest or return.",
+                    "takeaway": "If profit rises while cash flow falls for years, check receivables and capex."},
+        "quiz": [
+            {"q": "Net income has risen for three years while operating cash flow has fallen. What should you check first?",
+             "options": ["Growth in accounts receivable", "The dividend policy", "The share count", "The tax rate"],
+             "answer": 0, "why": "Receivables growing faster than revenue means sales are booked but the cash isn't collected."},
+            {"q": "Free cash flow is most commonly calculated as:",
+             "options": ["Net income plus dividends", "Operating cash flow minus capital expenditure",
+                         "EBITDA minus interest", "Revenue minus cost of goods sold"],
+             "answer": 1, "why": "FCF is the cash left after the investment needed to sustain and grow the business."},
+            {"q": "A project's IRR is 9% and the firm's WACC is 7.5%. On these numbers alone, the project:",
+             "options": ["Destroys value", "Creates value", "Breaks even", "Can't be judged without the payback period"],
+             "answer": 1, "why": "An IRR above the cost of capital means a positive NPV at that cost of capital."},
+        ],
+    },
+    "crea": {
+        "reading": {"title": "Generate first, judge later",
+                    "summary": "Divergent-thinking research separates producing ideas from evaluating them. Judging "
+                               "too early reduces both how many ideas you have and how original they are.",
+                    "takeaway": "Write every idea until the timer ends, then filter."},
+        "prompt": {"object": "a paper clip", "task": "List as many unusual uses as you can."},
+    },
+}
+
+# Daily puzzle: match each term to its meaning.
+SAMPLE_PUZZLES = {
+    "fin": {"title": "Match the finance terms",
+            "pairs": [["Working capital", "Current assets minus current liabilities"],
+                      ["Capex", "Spending on long-lived assets such as plant and equipment"],
+                      ["WACC", "The blended return a firm must pay its lenders and owners"],
+                      ["Accounts receivable", "Money customers owe for goods already delivered"]]},
+    "soft": {"title": "Match the software terms",
+             "pairs": [["Cache", "A fast store of recent results, kept to avoid repeating work"],
+                       ["API", "A defined way for one program to request work from another"],
+                       ["Commit", "A saved snapshot of changes in version control"],
+                       ["Latency", "The delay between a request and its response"]]},
+    "comm": {"title": "Match the writing techniques",
+             "pairs": [["Bottom line up front", "State the conclusion before the evidence"],
+                       ["Signposting", "Telling readers where the argument is going next"],
+                       ["Active voice", "The subject of the sentence performs the action"],
+                       ["Audience analysis", "Deciding what the reader already knows and needs"]]},
+    "lead": {"title": "Match the leadership practices",
+             "pairs": [["Delegation", "Handing ownership of an outcome to someone else"],
+                       ["Psychological safety", "A shared belief that speaking up won't be punished"],
+                       ["One-on-one", "A regular private meeting focused on the report's needs"],
+                       ["Decision log", "A record of what was decided, by whom and why"]]},
+}
+
+DEMO_LOG = [
+    {"day": 26, "domain": "phys", "text": "Logged 25 push-ups, 70 s plank, 40 squats"},
+    {"day": 27, "domain": "soft", "text": "Quiz on data structures: 1/3, missed both hash-table questions"},
+    {"day": 27, "domain": "lead", "text": "Scenario: chose the fast, unilateral option (rated 45)"},
+    {"day": 27, "domain": "crea", "text": "Idea round (a brick): 8 ideas, 3 categories, originality 0.35"},
+    {"day": 28, "domain": "comm", "text": "Explanation of working capital: 131 words against an 80-word limit; rubric 13/20"},
+    {"day": 28, "domain": "fin", "text": "Quiz on valuation multiples: 3/3"},
+    {"day": 29, "domain": "phys", "text": "Logged 28 push-ups, 90 s plank, 42 squats"},
+    {"day": 30, "domain": "comm", "text": "Explanation of IRR: 118 words against an 80-word limit; rubric 14/20; main point came last"},
+    {"day": 30, "domain": "soft", "text": "Quiz on git and HTTP: 2/3, missed hash map complexity"},
+    {"day": 30, "domain": "lead", "text": "Scenario: chose the best option (rated 90); justification was one sentence"},
+    {"day": 30, "domain": "fin", "text": "Quiz on working capital: 2/3"},
+    {"day": 30, "domain": "crea", "text": "Idea round (a shoe): 10 ideas, 5 categories, originality 0.45"},
+]
+
+SAMPLE_COUNCIL = {
+    "day": 30,
+    "memos": {
+        "fin": "Finance is the strongest area at 70, up 13 since Day 1, with quiz accuracy above 80% outside working "
+               "capital. The Rhetoric coach could use finance topics for writing prompts, since the knowledge is there "
+               "but the explanations run long.",
+        "comm": "Communication rose to 61, but every explanation this week ran 45–65% over the word limit and put the "
+                "main point last. The Finance tutor's topics are good practice material because accuracy is already high.",
+        "soft": "Software is the weakest selected area at 47: git and APIs are solid, data structures are not. The "
+                "Creativity coach could frame data-structure problems as design puzzles.",
+        "lead": "Leadership is up 6 to 49; the learner decides quickly but rarely writes down the team's view. The "
+                "Rhetoric coach could ask for a two-sentence rationale addressed to the team.",
+        "crea": "Creativity reached 57, with originality rising from 0.35 to 0.45 per round. A short idea round before "
+                "each leadership scenario would test whether more options lead to better decisions.",
+    },
+    "bridges": [
+        {"areas": ["Financial knowledge", "Communication"],
+         "insight": "Finance knowledge is ahead of the ability to explain it: quiz accuracy is high, but written "
+                    "explanations need about half again as many words as the limit allows.",
+         "challenge": "80-word stock pitch: explain one company's competitive advantage and its free-cash-flow trend "
+                      "to someone who doesn't invest."},
+        {"areas": ["Leadership", "Creativity"],
+         "insight": "Decisions come fast but from few options, while the idea rounds show 10 options in two minutes "
+                    "when asked.",
+         "challenge": "Before the next leadership scenario, list five possible responses in two minutes, then choose "
+                      "one and justify it to the team in two sentences."},
+    ],
+    "adjustments": {
+        "comm": "Take writing topics from finance concepts the learner already scores well on, and enforce the word limit.",
+        "soft": "Spend the next three quizzes on data structures before any new topic.",
+        "lead": "Ask for a two-sentence rationale addressed to the team after each scenario.",
+        "fin": "Hold difficulty steady and reuse each quiz topic as material for the writing task.",
+        "crea": "Frame one idea round per week around a leadership decision.",
+    },
+    "trajectory": "The profile is taking an operator-investor shape: finance and communication lead, software trails. "
+                  "Its role-model type is the Merchant, a pattern common in general management and investing roles, "
+                  "and Software at 47 is the gap that most limits it.",
+    "focus": ["Software: two data-structure quizzes before any new topic",
+              "Communication: stay under the word limit on every task",
+              "Financial knowledge: one maintenance quiz, reused as writing material"],
+}

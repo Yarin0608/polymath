@@ -1,0 +1,140 @@
+"""Learner state: a plain dict so it can live in a Streamlit session, a JSON file or SQLite.
+
+Shape:
+  name, selected (area keys), intensity, streak, xp, xp_today,
+  history: [{"day": int, "s": {area: score}}]   last entry is today
+  log: [{"day", "domain", "text"}]
+  plans: {area: plan}, plan_history: {area: [older plans]}
+  done: {area: {"read": bool, "ex": result or None}}
+  adjustments: {area: {"text", "day", "applied"}}
+  council: report or None, puzzle: {...} or None, chats: {area: [{"role","text"}]}
+"""
+
+import copy
+import random
+
+from .areas import AREAS, INTENSITY
+from .content import DEMO_LOG, SAMPLE_PLANS
+from .scoring import round1, update
+
+VERSION = 2
+
+DEMO_START = {"comm": 48, "soft": 36, "phys": 52, "lead": 43, "fin": 57, "crea": 49}
+DEMO_END = {"comm": 61, "soft": 47, "phys": 58, "lead": 49, "fin": 70, "crea": 57}
+
+
+def _base(name, selected, intensity):
+    return {
+        "version": VERSION, "name": name, "selected": list(selected), "intensity": intensity,
+        "streak": 0, "xp": 0, "xp_today": 0, "history": [], "log": [],
+        "plans": {a: copy.deepcopy(SAMPLE_PLANS[a]) for a in AREAS},
+        "plan_history": {a: [] for a in AREAS},
+        "done": {}, "adjustments": {}, "council": None, "puzzle": None, "chats": {},
+        "demo": False,
+    }
+
+
+def new_learner(name: str, selected: list, intensity: str, ratings: dict) -> dict:
+    """A new learner. Day 1 scores come from the learner's self-rating and move with graded work."""
+    s = _base(name, selected, intensity)
+    s["history"] = [{"day": 1, "s": {a: float(ratings.get(a, 50)) for a in AREAS}}]
+    return s
+
+
+def demo_learner() -> dict:
+    """30 simulated days from fixed start and end scores with small daily noise (seed 1710)."""
+    rng = random.Random(1710)
+    s = _base("Demo learner", ["comm", "soft", "lead", "fin", "crea"], "standard")
+    s.update(streak=30, xp=2140, demo=True, log=copy.deepcopy(DEMO_LOG))
+    for d in range(1, 31):
+        t = (d - 1) / 29
+        e = 1 - (1 - t) ** 1.5
+        scores = {}
+        for a in AREAS:
+            v = DEMO_START[a] + (DEMO_END[a] - DEMO_START[a]) * e
+            if 1 < d < 30:
+                v += (rng.random() - 0.5) * 3
+            scores[a] = round1(v)
+        s["history"].append({"day": d, "s": scores})
+    s["history"].append({"day": 31, "s": dict(s["history"][-1]["s"])})
+    return s
+
+
+def today(s):
+    return s["history"][-1]
+
+
+def day(s):
+    return today(s)["day"]
+
+
+def score(s, a):
+    return today(s)["s"][a]
+
+
+def first_score(s, a):
+    return s["history"][0]["s"][a]
+
+
+def days_ago(s, a, n):
+    return s["history"][max(0, len(s["history"]) - 1 - n)]["s"][a]
+
+
+def done(s, a):
+    return s["done"].setdefault(a, {"read": False, "ex": None})
+
+
+def recent_notes(s, a, n=3):
+    return [f"Day {l['day']}: {l['text']}" for l in s["log"] if l["domain"] == a][-n:]
+
+
+def add_xp(s, n):
+    s["xp"] += n
+    s["xp_today"] += n
+
+
+def apply_activity(s, a, performance, text, xp):
+    """Score a finished exercise. performance is 0-100. Returns the score change."""
+    offset = INTENSITY[s["intensity"]]["offset"]
+    new, delta = update(score(s, a), performance, offset)
+    today(s)["s"][a] = new
+    s["log"].append({"day": day(s), "domain": a, "text": f"{text} ({delta:+.1f})"})
+    add_xp(s, xp)
+    return delta
+
+
+def set_plan(s, a, plan):
+    """Replace an area's plan, keeping the old one for before/after comparison."""
+    old = s["plans"].get(a)
+    if old:
+        s["plan_history"].setdefault(a, []).append({"day": day(s), "plan": old})
+        s["plan_history"][a] = s["plan_history"][a][-10:]
+    s["plans"][a] = plan
+    s["done"][a] = {"read": False, "ex": None}
+    s["chats"].pop(a, None)
+    adj = s["adjustments"].get(a)
+    if adj and not adj.get("applied") and plan.get("applied_adjustment"):
+        adj["applied"] = True
+        adj["applied_day"] = day(s)
+
+
+def close_day(s):
+    did = s["xp_today"] > 0
+    s["streak"] = s["streak"] + 1 if did else 0
+    s["history"].append({"day": day(s) + 1, "s": dict(today(s)["s"])})
+    s["xp_today"] = 0
+    s["done"] = {}
+    s["chats"] = {}
+    s["puzzle"] = None
+    return did
+
+
+def ensure_shape(s):
+    """Fill keys missing from older saved files."""
+    base = _base(s.get("name", "Learner"), s.get("selected", AREAS[:3]), s.get("intensity", "standard"))
+    for k, v in base.items():
+        s.setdefault(k, v)
+    for a in AREAS:
+        s["plans"].setdefault(a, copy.deepcopy(SAMPLE_PLANS[a]))
+    s["version"] = VERSION
+    return s

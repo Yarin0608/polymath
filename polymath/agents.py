@@ -1,0 +1,392 @@
+"""The specialist agents and the orchestrator.
+
+Each specialist is a prompt, a JSON schema for its daily plan, a validator and a
+grading function. The orchestrator reads every specialist's memo and returns
+bridging notes, cross-area challenges and one curriculum adjustment per area;
+the next plan for that area must apply its adjustment.
+
+Every function that calls a model takes `llm` (an llm.LLM). Offline estimates
+are used when there is no key, so the app still works in demo mode.
+"""
+
+import re
+
+from .areas import AREA, INTENSITY, area_key_for
+from .scoring import mean, sign
+from . import state as st
+
+
+def _s(x, n=400):
+    return x.strip()[:n] if isinstance(x, str) and x.strip() else None
+
+
+def word_count(text: str) -> int:
+    return len((text or "").split())
+
+
+# ---------------------------------------------------------------- daily plans
+
+SCHEMAS = {
+    "quiz": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"quiz":[{"q":"...","options":["...","...","...","..."],"answer":0,"why":"one sentence"}],"applied_adjustment":"..."}\n'
+            'Exactly 3 quiz items. "answer" is the index 0-3 of the correct option; vary which index is correct.',
+    "comm": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"prompt":{"task":"what to explain, written to follow the word Explain","audience":"who it is for","limit":80},"applied_adjustment":"..."}\n'
+            '"limit" is a word limit between 50 and 120.',
+    "crea": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"prompt":{"object":"an everyday object with its article, e.g. a paper clip","task":"List as many unusual uses as you can."},"applied_adjustment":"..."}',
+    "lead": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"scenario":{"situation":"2-3 sentences describing a workplace dilemma","options":[{"text":"...","score":90}],"debrief":"2 sentences on why the best option works"},"applied_adjustment":"..."}\n'
+            'Exactly 4 options. "score" is 0-100 as an experienced manager would rate the option; exactly one option scores 85 or more. Shuffle the order.',
+    "phys": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"targets":{"pushups":30,"plank":90,"squats":45},"applied_adjustment":"..."}\n'
+            'Targets suit the level; plank is in seconds. No medical advice.',
+}
+
+
+def plan_prompt(s: dict, a: str) -> str:
+    d, I = AREA[a], INTENSITY[s["intensity"]]
+    notes = st.recent_notes(s, a, 3)
+    others = ", ".join(AREA[x]["name"] for x in s["selected"] if x != a)
+    extra = ""
+    if d["kind"] == "comm":
+        extra += f"\nTake the topic to explain from one of the learner's other areas ({others}), so writing practice reinforces them."
+    adj = s["adjustments"].get(a)
+    if adj and not adj.get("applied"):
+        extra += (f"\nThe agent council asked you to make this change: \"{adj['text']}\". Today's plan must apply it. "
+                  'In "applied_adjustment", say in one sentence how the plan applies it.')
+    else:
+        extra += '\nSet "applied_adjustment" to an empty string.'
+    return (
+        f"You are the {d['agent']} agent in Polymath, an app that coaches one learner across several areas.\n"
+        f"Area: {d['name']}. The learner's current score is {st.score(s, a):.1f} on a 0-100 scale (0 novice, 100 expert).\n"
+        f"Intensity: {I['label']}. Pitch today's tasks about {abs(I['offset'])} points "
+        f"{'above' if I['offset'] > 0 else 'below'} the learner's level.\n"
+        f"Recent activity: {' | '.join(notes) if notes else 'none'}.{extra}\n"
+        "The reading teaches one concept: title under 8 words, summary under 45 words, takeaway under 20 words. No links or URLs.\n"
+        f"Return only JSON in this shape:\n{SCHEMAS[d['kind']]}"
+    )
+
+
+def normalize_plan(a: str, j: dict):
+    """Validate a model's plan. Returns a clean plan dict or None."""
+    if not isinstance(j, dict):
+        return None
+    r = j.get("reading") or {}
+    reading = {"title": _s(r.get("title"), 90), "summary": _s(r.get("summary"), 420), "takeaway": _s(r.get("takeaway"), 220)}
+    if not all(reading.values()):
+        return None
+    plan = {"reading": reading, "applied_adjustment": _s(j.get("applied_adjustment"), 300) or ""}
+    kind = AREA[a]["kind"]
+    if kind == "quiz":
+        items = j.get("quiz")
+        if not isinstance(items, list) or len(items) < 3:
+            return None
+        quiz = []
+        for q in items[:3]:
+            opts = q.get("options") if isinstance(q, dict) else None
+            try:
+                ans = int(q.get("answer"))
+            except (TypeError, ValueError):
+                return None
+            if not _s(q.get("q")) or not isinstance(opts, list) or len(opts) != 4 or not all(_s(str(o)) for o in opts) or not 0 <= ans <= 3:
+                return None
+            quiz.append({"q": _s(q["q"], 300), "options": [_s(str(o), 200) for o in opts], "answer": ans, "why": _s(q.get("why"), 300) or ""})
+        plan["quiz"] = quiz
+    elif kind == "comm":
+        p = j.get("prompt") or {}
+        task, audience = _s(p.get("task"), 200), _s(p.get("audience"), 120)
+        if not task or not audience:
+            return None
+        try:
+            limit = int(round(float(p.get("limit"))))
+        except (TypeError, ValueError):
+            limit = 80
+        if not 40 <= limit <= 150:
+            limit = 80
+        task = re.sub(r"^explain\s+", "", task, flags=re.I).rstrip(".")
+        plan["prompt"] = {"task": task, "audience": audience, "limit": limit}
+    elif kind == "crea":
+        p = j.get("prompt") or {}
+        obj = _s(p.get("object"), 80)
+        if not obj:
+            return None
+        plan["prompt"] = {"object": obj, "task": _s(p.get("task"), 160) or "List as many unusual uses as you can."}
+    elif kind == "lead":
+        sc = j.get("scenario") or {}
+        situation = _s(sc.get("situation"), 600)
+        opts = sc.get("options")
+        if not situation or not isinstance(opts, list) or len(opts) != 4:
+            return None
+        options = []
+        for o in opts:
+            try:
+                options.append({"text": _s(o.get("text"), 260), "score": max(0, min(100, int(round(float(o.get("score"))))))})
+            except (TypeError, ValueError, AttributeError):
+                return None
+        if not all(o["text"] for o in options):
+            return None
+        plan["scenario"] = {"situation": situation, "options": options, "debrief": _s(sc.get("debrief"), 420) or ""}
+    elif kind == "phys":
+        t = j.get("targets") or {}
+
+        def num(v, default, lo, hi):
+            try:
+                v = int(round(float(v)))
+            except (TypeError, ValueError):
+                return default
+            return v if lo <= v <= hi else default
+        plan["targets"] = {"pushups": num(t.get("pushups"), 30, 1, 150), "plank": num(t.get("plank"), 90, 5, 600),
+                           "squats": num(t.get("squats"), 45, 1, 200)}
+    return plan
+
+
+def generate_plan(llm, s: dict, a: str):
+    """Ask the area's agent for a new plan. Returns the plan, or None if the reply was unusable."""
+    j = llm.json(plan_prompt(s, a), tier="fast", max_tokens=1500)
+    return normalize_plan(a, j)
+
+
+# ---------------------------------------------------------------- grading
+
+def comm_prompt(p, text, wc):
+    return (
+        "You are the Rhetoric coach agent in Polymath, grading a short written explanation.\n"
+        f"Task given to the learner: Explain {p['task']} to {p['audience']} in {p['limit']} words or fewer.\n"
+        f'The learner\'s answer has {wc} words:\n"""\n{text}\n"""\n'
+        "Score each criterion from 1 to 5:\n"
+        "- clarity: would the stated audience understand it?\n"
+        "- structure: does the main point come first?\n"
+        "- concision: within the limit and free of filler? Over the limit caps this at 3; more than 50% over caps it at 1.\n"
+        "- accuracy: is the content correct?\n"
+        'Return only JSON: {"clarity":1,"structure":1,"concision":1,"accuracy":1,'
+        '"feedback":"two sentences specific to this answer","better_opening":"a rewritten first sentence that leads with the main point"}'
+    )
+
+
+def valid_comm(j):
+    if not isinstance(j, dict):
+        return None
+    out = {}
+    for k in ("clarity", "structure", "concision", "accuracy"):
+        try:
+            v = int(round(float(j.get(k))))
+        except (TypeError, ValueError):
+            return None
+        if not 1 <= v <= 5:
+            return None
+        out[k] = v
+    out["feedback"] = _s(j.get("feedback"), 500) or ""
+    out["better_opening"] = _s(j.get("better_opening"), 300) or ""
+    return out
+
+
+def offline_comm(p, text, wc):
+    sentences = [x.strip() for x in re.split(r"[.!?]+", text) if x.strip()]
+    avg_len = wc / max(1, len(sentences))
+    over = max(0, wc - p["limit"])
+    concision = 5 if over == 0 else 4 if over <= 10 else 3 if over <= 25 else 2 if over <= p["limit"] / 2 else 1
+    clarity = 4 if avg_len <= 18 else 3 if avg_len <= 26 else 2
+    structure = 4 if word_count(sentences[0] if sentences else "") <= 22 else 3
+    return {"clarity": clarity, "structure": structure, "concision": concision, "accuracy": 3,
+            "feedback": f"Estimated from length and sentence structure only: average sentence {round(avg_len)} words. "
+                        "Accuracy isn't checked offline, so it is set to 3.",
+            "better_opening": ""}
+
+
+def grade_writing(llm, p, text):
+    """Returns (result, mode). mode is 'live' or 'offline'."""
+    wc = word_count(text)
+    if llm:
+        r = valid_comm(llm.json(comm_prompt(p, text, wc), tier="main", max_tokens=600))
+        if r:
+            return r, "live"
+    return offline_comm(p, text, wc), "offline"
+
+
+def comm_performance(r):
+    return (r["clarity"] + r["structure"] + r["concision"] + r["accuracy"]) / 20 * 100
+
+
+def aut_prompt(p, ideas):
+    lines = "\n".join(f"{i + 1}. {x}" for i, x in enumerate(ideas))
+    return (
+        "You are the Creativity coach agent in Polymath, scoring an Alternative Uses Test.\n"
+        f"Object: {p['object']}. The learner's ideas, one per line:\n{lines}\n"
+        "Rate each idea's originality: 0 = common answer, 1 = uncommon, 2 = rare and clever. Count valid ideas "
+        "(real, distinct uses). Count distinct categories of use (flexibility).\n"
+        'Return only JSON: {"valid":0,"originality":[one integer per idea, in order],"categories":0,'
+        '"feedback":"one or two sentences","most_original":"the most original idea, copied"}'
+    )
+
+
+def valid_aut(j, n):
+    if not isinstance(j, dict) or not isinstance(j.get("originality"), list):
+        return None
+
+    def to_int(v, default):
+        try:
+            return int(round(float(v)))
+        except (TypeError, ValueError):
+            return default
+    orig = [max(0, min(2, to_int(v, 0))) for v in j["originality"][:n]]
+    return {"valid": max(0, min(n, to_int(j.get("valid"), n))), "originality": orig,
+            "categories": max(1, min(n, to_int(j.get("categories"), 1))),
+            "feedback": _s(j.get("feedback"), 400) or "", "most_original": _s(j.get("most_original"), 200) or ""}
+
+
+COMMON_USES = ["hold", "paper", "bookmark", "lock", "pick", "reset", "sim", "hook", "clean", "jewel",
+               "earring", "zip", "hang", "fasten", "clip", "pin", "key"]
+
+
+def offline_aut(p, ideas):
+    orig = [0 if any(w in x.lower() for w in COMMON_USES) else 1 for x in ideas]
+    firsts = {x.lower().split()[0] for x in ideas if x.split()}
+    return {"valid": len(ideas), "originality": orig, "categories": max(1, min(len(firsts), len(ideas))),
+            "feedback": "Estimated offline: originality only checks a short list of common answers, and categories "
+                        "are approximated from each idea's first word.", "most_original": ""}
+
+
+def score_ideas(llm, p, ideas):
+    if llm:
+        r = valid_aut(llm.json(aut_prompt(p, ideas), tier="main", max_tokens=700), len(ideas))
+        if r:
+            return r, "live"
+    return offline_aut(p, ideas), "offline"
+
+
+def aut_performance(r):
+    orig = mean(r["originality"]) / 2 if r["originality"] else 0
+    return min(r["valid"] / 12, 1) * 40 + orig * 35 + min(r["categories"] / 6, 1) * 25, orig
+
+
+def phys_performance(pu, pl, sq):
+    return (min(pu / 40, 1) + min(pl / 120, 1) + min(sq / 50, 1)) / 3 * 100
+
+
+# ---------------------------------------------------------------- coach dialogue
+
+def coach_reply(llm, s, a, question):
+    """Short follow-up dialogue with an area's coach about today's exercise."""
+    d = AREA[a]
+    plan = s["plans"][a]
+    res = st.done(s, a).get("ex") or {}
+    history = s["chats"].get(a, [])[-6:]
+    convo = "\n".join(f"{m['role'].title()}: {m['text']}" for m in history)
+    prompt = (
+        f"You are the {d['agent']} agent in Polymath. The learner just finished today's {d['name']} exercise.\n"
+        f"Today's reading: {plan['reading']['title']}. Result: {res.get('detail', 'not finished')}.\n"
+        f"Conversation so far:\n{convo or '(none)'}\n"
+        f"Learner: {question}\n"
+        "Reply in at most 80 words, specific to this exercise. End with one short practice suggestion."
+    )
+    return llm.text(prompt, tier="fast", max_tokens=300)
+
+
+# ---------------------------------------------------------------- daily puzzle (mini game)
+
+def puzzle_prompt(s, a):
+    return (
+        f"You are the {AREA[a]['agent']} agent in Polymath. Make a matching puzzle for a learner whose "
+        f"{AREA[a]['name']} score is {st.score(s, a):.1f} out of 100.\n"
+        "Give exactly 4 terms with a one-line meaning each (under 14 words). Terms must be distinct and the meanings "
+        "must not repeat words from their term.\n"
+        'Return only JSON: {"title":"Match the ... terms","pairs":[["term","meaning"],["term","meaning"],["term","meaning"],["term","meaning"]]}'
+    )
+
+
+def normalize_puzzle(j):
+    if not isinstance(j, dict):
+        return None
+    pairs = j.get("pairs")
+    if not isinstance(pairs, list) or len(pairs) < 4:
+        return None
+    clean = []
+    for p in pairs[:4]:
+        if not isinstance(p, (list, tuple)) or len(p) != 2:
+            return None
+        t, m = _s(str(p[0]), 60), _s(str(p[1]), 160)
+        if not t or not m:
+            return None
+        clean.append([t, m])
+    if len({t for t, _ in clean}) < 4 or len({m for _, m in clean}) < 4:
+        return None
+    return {"title": _s(j.get("title"), 80) or "Match the terms", "pairs": clean}
+
+
+# ---------------------------------------------------------------- council
+
+def memo_prompt(s, a):
+    d = AREA[a]
+    others = ", ".join(f"{AREA[x]['agent']} ({AREA[x]['name']})" for x in s["selected"] if x != a)
+    notes = st.recent_notes(s, a, 4)
+    return (
+        f"You are the {d['agent']} agent in Polymath's agent council. Write a memo of exactly two sentences to the "
+        f"other agents about the learner's {d['name']}.\n"
+        f"Data: score {st.score(s, a):.1f} on 0-100 (Day 1: {st.first_score(s, a):.1f}; change over the last 7 days: "
+        f"{sign(st.score(s, a) - st.days_ago(s, a, 7))}). Recent activity: {' | '.join(notes) if notes else 'none'}.\n"
+        f"The other agents are: {others}.\n"
+        "Sentence 1: what the data shows. Sentence 2: how one named other agent could help this area. Plain text only, no greeting."
+    )
+
+
+def council_prompt(s, memos, type_info):
+    names = [AREA[a]["name"] for a in s["selected"]]
+    scores = "; ".join(f"{AREA[a]['name']} {st.score(s, a):.1f} (Day 1: {st.first_score(s, a):.1f})" for a in s["selected"])
+    memo_lines = "\n".join(f"- {AREA[a]['agent']} ({AREA[a]['name']}): {memos.get(a, 'no memo')}" for a in s["selected"])
+    t = type_info["type"]
+    return (
+        "You are the orchestrator of Polymath's agent council. Your job is to connect what the specialist agents see "
+        "and change next week's training.\n"
+        f"Specialist memos:\n{memo_lines}\n"
+        f"Scores today: {scores}.\n"
+        f"Role-model type (from the two strongest areas): {t['name']} ({type_info['code']}), "
+        f"trajectory {type_info.get('trajectory', {}).get('label', 'unknown')}.\n"
+        "1. Find the two most useful connections between areas. For each, give the insight in one or two sentences "
+        "and one concrete cross-area challenge the learner can finish in under 20 minutes.\n"
+        "2. For EVERY area, give one curriculum adjustment: a specific instruction to that area's agent for its next "
+        "plans (topic, difficulty or format), in one sentence.\n"
+        "3. In two sentences, describe where the learner's profile is heading and the kinds of roles that shape tends "
+        "to suit, as a possibility rather than a prescription.\n"
+        "4. Name three focus items for next week, each starting with the area name.\n"
+        f"Use these area names exactly: {', '.join(names)}.\n"
+        'Return only JSON: {"bridges":[{"areas":["Area A","Area B"],"insight":"...","challenge":"..."}],'
+        '"adjustments":{"Area name":"instruction"},"trajectory":"...","focus":["...","...","..."]}'
+    )
+
+
+def normalize_council(j, selected):
+    if not isinstance(j, dict):
+        return None
+    bridges = []
+    for b in (j.get("bridges") or [])[:3]:
+        if not isinstance(b, dict):
+            continue
+        ins, ch = _s(b.get("insight"), 500), _s(b.get("challenge"), 400)
+        if ins and ch:
+            areas = [_s(str(x), 40) for x in (b.get("areas") or [])[:3] if _s(str(x), 40)]
+            bridges.append({"areas": areas, "insight": ins, "challenge": ch})
+    adjustments = {}
+    raw = j.get("adjustments") or {}
+    if isinstance(raw, dict):
+        for name, text in raw.items():
+            k = area_key_for(name)
+            if k in selected and _s(text, 300):
+                adjustments[k] = _s(text, 300)
+    focus = [_s(str(x), 200) for x in (j.get("focus") or [])[:4] if _s(str(x), 200)]
+    trajectory = _s(j.get("trajectory"), 700) or ""
+    if not bridges and not trajectory:
+        return None
+    return {"bridges": bridges, "adjustments": adjustments, "trajectory": trajectory, "focus": focus}
+
+
+def run_council(llm, s, type_info, progress=None):
+    """Memos from each specialist, then the orchestrator. Stores the report and the adjustments on the learner."""
+    memos = {}
+    for a in s["selected"]:
+        if progress:
+            progress(f"{AREA[a]['agent']} is writing its memo…")
+        memos[a] = llm.text(memo_prompt(s, a), tier="fast", max_tokens=300)
+    if progress:
+        progress("The orchestrator is reading the memos…")
+    rep = normalize_council(llm.json(council_prompt(s, memos, type_info), tier="main", max_tokens=1800), s["selected"])
+    report = {"day": st.day(s), "memos": memos, **(rep or {"bridges": [], "adjustments": {}, "trajectory": "", "focus": []})}
+    s["council"] = report
+    for a, text in report["adjustments"].items():
+        s["adjustments"][a] = {"text": text, "day": st.day(s), "applied": False}
+    return report, rep is not None

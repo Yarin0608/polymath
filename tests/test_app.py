@@ -1,0 +1,105 @@
+"""Run the Streamlit app headless, in demo mode and with a stand-in for Claude."""
+
+import copy
+import json
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+import polymath.llm
+from polymath.content import SAMPLE_PLANS
+
+
+class FakeLLM:
+    """Returns well-formed replies so the live code paths can be tested without a key."""
+
+    def __init__(self, *a, **k):
+        self.calls = []
+
+    def text(self, prompt, **k):
+        self.calls.append(prompt)
+        return "The data shows steady progress. The Finance tutor could supply topics."
+
+    def json(self, prompt, **k):
+        self.calls.append(prompt)
+        if "orchestrator" in prompt:
+            return {"bridges": [{"areas": ["Financial knowledge", "Communication"], "insight": "Knows more than they can explain.",
+                                 "challenge": "Write an 80-word stock pitch."}],
+                    "adjustments": {"Communication": "Use finance topics for writing.", "Financial knowledge": "Harder questions on cash flow.",
+                                    "Creativity": "Frame idea rounds around business problems.", "Software": "Data structures first.",
+                                    "Leadership": "Ask for a written rationale."},
+                    "trajectory": "Heading toward an operator-investor shape.", "focus": ["Software: x", "Communication: y", "Finance: z"]}
+        if "grading a short written explanation" in prompt:
+            return {"clarity": 4, "structure": 3, "concision": 5, "accuracy": 4, "feedback": "Good.", "better_opening": "Cash pays bills."}
+        if "Alternative Uses" in prompt:
+            return {"valid": 3, "originality": [1, 2, 0], "categories": 3, "feedback": "Nice range.", "most_original": "boat anchor"}
+        if "matching puzzle" in prompt:
+            return {"title": "Match the terms", "pairs": [["A", "first"], ["B", "second"], ["C", "third"], ["D", "fourth"]]}
+        for key, plan in SAMPLE_PLANS.items():
+            if f"Area: {__import__('polymath.areas', fromlist=['AREA']).AREA[key]['name']}." in prompt:
+                p = copy.deepcopy(plan)
+                p["reading"]["title"] = "Agent-written " + p["reading"]["title"]
+                p["applied_adjustment"] = "Applied the council's request." if "council asked you" in prompt else ""
+                return p
+        return {}
+
+    def check(self):
+        return None
+
+
+def run(at, timeout=30):
+    at.run(timeout=timeout)
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def test_demo_mode_renders_all_tabs(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    assert len(at.tabs) == 5
+    md = " ".join(m.value for m in at.markdown)
+    assert "The Merchant" in md and "All 16 types" in md
+
+
+def test_demo_quiz_and_close_day(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    radios = [r for r in at.radio if r.key and r.key.startswith("q-fin-")]
+    assert len(radios) == 3
+    for r, ans in zip(radios, [0, 1, 1]):
+        r.set_value(ans)
+    btn = [b for b in at.button if b.label == "Check answers"]
+    btn[1].click()  # Software card comes first, then Finance
+    run(at)
+    learner = at.session_state["learner"]
+    assert learner["log"][-1]["domain"] == "fin" and "3/3" in learner["log"][-1]["text"]
+    [b for b in at.button if b.label.startswith("Close out Day")][0].click()
+    run(at)
+    assert at.session_state["learner"]["history"][-1]["day"] == 32
+
+
+def test_live_paths_with_fake_llm(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(polymath.llm, "LLM", FakeLLM)
+    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    # Council issues adjustments
+    [b for b in at.button if b.label == "Convene the council"][0].click()
+    run(at)
+    L = at.session_state["learner"]
+    assert L["council"]["adjustments"]["fin"] == "Harder questions on cash flow."
+    assert L["adjustments"]["comm"]["applied"] is False
+    # Next plans must apply them
+    [b for b in at.button if b.label == "Generate today's plan with agents"][0].click()
+    run(at)
+    L = at.session_state["learner"]
+    assert L["plans"]["fin"]["reading"]["title"].startswith("Agent-written")
+    assert L["adjustments"]["fin"]["applied"] is True
+    assert len(L["plan_history"]["fin"]) == 1
+    # Graded writing
+    ta = [t for t in at.text_area if t.key and t.key.startswith("t-comm-")][0]
+    ta.set_value("Cash flow shows the money a company actually keeps. Profit can include sales not yet paid. "
+                 "So cash tells you whether bills can be paid.")
+    [b for b in at.button if b.label == "Grade with Rhetoric coach"][0].click()
+    run(at)
+    res = at.session_state["learner"]["done"]["comm"]["ex"]
+    assert res["mode"] == "live" and res["clarity"] == 4

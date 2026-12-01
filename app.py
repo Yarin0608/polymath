@@ -1,0 +1,819 @@
+"""Polymath: a multi-agent coach for growth across several areas.
+
+Run locally:  streamlit run app.py
+"""
+
+import hashlib
+import html
+import json
+import os
+import random
+import re
+import time
+from pathlib import Path
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from polymath import agents, store
+from polymath import state as S
+from polymath.areas import AREA, AREAS, INTENSITY, MIN_AREAS
+from polymath.content import SAMPLE_COUNCIL, SAMPLE_PUZZLES
+from polymath.llm import LLM, LLMError, MODEL_FAST, MODEL_MAIN
+from polymath.role_models import FAMILIES, FIGURES, TYPE, TYPES, code_for, describe, figure_matches, POLYMATH_SPREAD
+from polymath.scoring import round1, scaled_profile, sign
+
+
+def load_dotenv(path=".env"):
+    """Read KEY=VALUE lines from .env for local runs, without overriding real environment variables."""
+    p = Path(path)
+    if not p.exists():
+        return
+    for line in p.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+load_dotenv()
+st.set_page_config(page_title="Polymath", page_icon="⬢", layout="wide")
+
+ACCENT = "#2B3A67"
+MUTED = "#5A6170"
+
+st.markdown(
+    """
+<style>
+.block-container {padding-top: 3.4rem; max-width: 1240px;}
+.pm-head {border-top: 4px solid var(--c); padding: 2px 0 6px; display:flex; justify-content:space-between; gap:12px;}
+.pm-agent {font: 600 11px/1.3 ui-monospace, Menlo, monospace; letter-spacing:.07em; text-transform:uppercase; color: var(--c);}
+.pm-area {font-weight:700; font-size:19px; line-height:1.25;}
+.pm-score {text-align:right; font: 500 26px/1 ui-monospace, Menlo, monospace;}
+.pm-chip {display:inline-block; font: 500 11.5px ui-monospace, Menlo, monospace; padding:1px 7px; border-radius:5px;
+          border:1px solid #D8DCD3; background:#F6F7F3; color:#5A6170; white-space:nowrap;}
+.pm-up {color:#1D8556;} .pm-down {color:#B8382E;}
+.pm-label {font: 500 11px ui-monospace, Menlo, monospace; letter-spacing:.07em; text-transform:uppercase; color:#5A6170; margin: 6px 0 2px;}
+.pm-take {border-left:3px solid var(--c); padding-left:9px; color:#5A6170; font-size:14px; margin:6px 0 8px;}
+.pm-type {border-radius:14px; padding:18px 20px; background:#fff; border:1px solid #D8DCD3; border-top:6px solid var(--c);}
+.pm-type h2 {margin:0; padding:0; font-size:30px;}
+.pm-code {font: 600 15px ui-monospace, Menlo, monospace; color: var(--c); letter-spacing:.04em;}
+.pm-mini {border:1px solid #D8DCD3; border-radius:10px; padding:10px 12px; background:#fff; height:100%;}
+.pm-mini.me {border:2px solid var(--c); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 18%, transparent);}
+.pm-mini b {font-size:15px;}
+.pm-mini .pm-code {font-size:12px;}
+.pm-mini p {font-size:13px; color:#5A6170; margin:4px 0 0;}
+.pm-fam {border-left:5px solid var(--c); padding:2px 0 2px 10px; margin:14px 0 8px;}
+.pm-fam b {font-size:17px;} .pm-fam span {color:#5A6170; font-size:13.5px;}
+.pm-memo {border-left:3px solid var(--c); background:#F6F7F3; border-radius:0 8px 8px 0; padding:7px 11px; margin:6px 0; font-size:14px;}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+ss = st.session_state
+
+
+# ------------------------------------------------------------------ session setup
+
+def esc(x):
+    return html.escape(str(x))
+
+
+def flash(msg, kind="info"):
+    ss.setdefault("flash", []).append((kind, msg))
+
+
+def show_flash():
+    for kind, msg in ss.pop("flash", []):
+        icon = {"ok": "✅", "warn": "⚠️", "info": "ℹ️"}.get(kind, "ℹ️")
+        st.toast(msg, icon=icon)
+
+
+def persist():
+    L = ss.learner
+    if not L.get("demo"):
+        try:
+            store.save(L)
+        except Exception:
+            flash("Couldn't save to the local database; your progress is still in this session.", "warn")
+
+
+def get_llm():
+    """A client for the pasted key, or for ANTHROPIC_API_KEY when running locally."""
+    key = (ss.get("api_key") or "").strip() or os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if not key:
+        return None
+    key_id = hashlib.sha256(key.encode()).hexdigest()  # compare keys without keeping a second copy
+    if ss.get("_llm_key_id") != key_id or "_llm" not in ss:
+        ss._llm = LLM(key)
+        ss._llm_key_id = key_id
+    return ss._llm
+
+
+def llm_error(e: Exception):
+    if isinstance(e, LLMError):
+        st.error(str(e))
+    else:
+        st.error("The agent didn't answer. Nothing was changed; try again.")
+
+
+if "learner" not in ss:
+    ss.learner = S.demo_learner()
+L = S.ensure_shape(ss.learner)
+ss.setdefault("timers", {})
+llm = get_llm()
+LIVE = llm is not None
+
+
+# ------------------------------------------------------------------ sidebar
+
+with st.sidebar:
+    st.markdown("### ⬢ Polymath")
+    st.caption("A multi-agent coach for growth across several areas.")
+
+    st.markdown("**Learner**")
+    st.write(f"{esc(L['name'])} · Day {S.day(L)}" + (" · demo" if L.get("demo") else ""))
+    c1, c2 = st.columns(2)
+    if c1.button("Demo learner", width="stretch", help="30 simulated days of example data"):
+        ss.learner = S.demo_learner()
+        ss.timers = {}
+        st.rerun()
+    with st.popover("New learner", width="stretch"):
+        with st.form("new_learner"):
+            name = st.text_input("Name", max_chars=40)
+            sel = st.multiselect("Areas to train", AREAS, default=["comm", "fin", "crea"],
+                                 format_func=lambda a: AREA[a]["name"])
+            inten = st.radio("Intensity", list(INTENSITY), index=1, horizontal=True,
+                             format_func=lambda k: INTENSITY[k]["label"])
+            st.caption("Rate yourself to set Day 1 scores: 0 novice, 50 competent, 100 expert. "
+                       "Graded work moves the scores from there.")
+            ratings = {a: st.slider(AREA[a]["name"], 0, 100, 50, key=f"rate-{a}") for a in AREAS}
+            if st.form_submit_button("Start", type="primary"):
+                if not name.strip():
+                    st.error("Enter a name.")
+                elif len(sel) < MIN_AREAS:
+                    st.error(f"Pick at least {MIN_AREAS} areas so your profile has a shape.")
+                else:
+                    ss.learner = S.new_learner(name.strip(), [a for a in AREAS if a in sel], inten, ratings)
+                    ss.timers = {}
+                    persist()
+                    st.rerun()
+
+    if store.db_path():
+        names = store.names()
+        if names:
+            pick = st.selectbox("Saved learners", names, index=None, placeholder="Open a saved learner")
+            if pick and st.button("Open", width="stretch"):
+                ss.learner = S.ensure_shape(store.load(pick))
+                st.rerun()
+
+    st.divider()
+    st.markdown("**Claude API key**")
+    st.text_input("API key", type="password", key="api_key", label_visibility="collapsed",
+                  placeholder="sk-ant-…", help="Used only for this browser session. It is not saved or logged.")
+    if LIVE:
+        st.success("Live agents on", icon="🟢")
+        if st.button("Test key", width="stretch"):
+            try:
+                llm.check()
+                st.toast("The key works.", icon="✅")
+            except Exception as e:
+                llm_error(e)
+    else:
+        st.info("Demo mode: sample tasks and offline estimates. Paste a key to run the agents live.", icon="⚪")
+    st.caption(f"Models: {MODEL_MAIN} for grading and the council; {MODEL_FAST} for plans and chat. "
+               "Calls are billed to the key's account.")
+
+    st.divider()
+    st.markdown("**Save your progress**")
+    st.download_button("Download progress (JSON)", data=json.dumps(L, indent=1),
+                       file_name=f"polymath-{re.sub(r'[^a-z0-9]+', '-', L['name'].lower()).strip('-')}.json",
+                       mime="application/json", width="stretch")
+    up = st.file_uploader("Load a progress file", type=["json"], label_visibility="collapsed")
+    if up is not None and ss.get("_last_upload") != up.file_id:
+        ss._last_upload = up.file_id
+        try:
+            data = json.loads(up.getvalue())
+            if not isinstance(data, dict) or "history" not in data or "selected" not in data:
+                raise ValueError
+            ss.learner = S.ensure_shape(data)
+            ss.learner["demo"] = False
+            st.rerun()
+        except (ValueError, json.JSONDecodeError):
+            st.error("That file isn't a Polymath progress file.")
+    st.caption("On the hosted app, progress lives in this browser session only. Download it to keep it.")
+
+
+# ------------------------------------------------------------------ header
+
+show_flash()
+TI = describe(S.today(L)["s"], L["selected"], L["history"])
+I = INTENSITY[L["intensity"]]
+
+h1, h2, h3, h4, h5 = st.columns([2.6, 0.8, 0.9, 1, 1.5])
+with h1:
+    st.markdown(f"## Hello, {esc(L['name'])}")
+    fam_c = TI["family"]["color"]
+    st.markdown(f"<span class='pm-chip' style='color:{fam_c};border-color:{fam_c}'>{esc(TI['type']['name'])} · "
+                f"{esc(TI['full_code'])}</span> <span class='pm-chip'>{'Agents live' if LIVE else 'Demo mode'}</span>",
+                unsafe_allow_html=True)
+h2.metric("Day", S.day(L))
+h3.metric("Day streak", L["streak"])
+h4.metric("Total XP", f"{L['xp']:,}")
+with h5:
+    st.metric("XP today", f"{L['xp_today']} / {I['goal']}")
+    st.progress(min(1.0, L["xp_today"] / I["goal"]))
+
+tab_today, tab_progress, tab_type, tab_council, tab_setup = st.tabs(
+    ["Today", "Progress", "Your type", "Council", "Setup"])
+
+
+# ------------------------------------------------------------------ Today
+
+def card_header(a):
+    d = AREA[a]
+    d7 = round1(S.score(L, a) - S.days_ago(L, a, 7))
+    cls = "pm-up" if d7 > 0 else "pm-down" if d7 < 0 else ""
+    st.markdown(
+        f"<div class='pm-head' style='--c:{d['color']}'><div><div class='pm-agent'>{esc(d['agent'])}</div>"
+        f"<div class='pm-area'>{esc(d['name'])}</div></div><div class='pm-score'>{S.score(L, a):.1f}<br>"
+        f"<span class='pm-chip {cls}'>{sign(d7)} in 7 days</span></div></div>", unsafe_allow_html=True)
+
+
+def finish(a, delta, result):
+    S.done(L, a)["ex"] = result
+    persist()
+    flash(f"{AREA[a]['name']}: {sign(delta)}, now {S.score(L, a):.1f}", "ok")
+    st.rerun()
+
+
+def exercise(a, plan, dn, fkey):
+    d = AREA[a]
+    res = dn.get("ex")
+    kind = d["kind"]
+
+    if kind == "quiz":
+        st.markdown("<div class='pm-label'>Quiz · 3 questions</div>", unsafe_allow_html=True)
+        if res:
+            for qi, q in enumerate(plan["quiz"]):
+                ok = res["picks"][qi] == q["answer"]
+                st.markdown(f"{'✅' if ok else '❌'} **{qi + 1}. {esc(q['q'])}**  \nAnswer: {esc(q['options'][q['answer']])}")
+                if q.get("why"):
+                    st.caption(q["why"])
+            return
+        with st.form(f"quiz-{fkey}"):
+            picks = [st.radio(f"{qi + 1}. {q['q']}", range(4), index=None, format_func=lambda i, q=q: q["options"][i],
+                              key=f"q-{fkey}-{qi}") for qi, q in enumerate(plan["quiz"])]
+            if st.form_submit_button("Check answers", type="primary"):
+                if None in picks:
+                    st.warning("Answer all three questions first.")
+                else:
+                    correct = sum(p == q["answer"] for p, q in zip(picks, plan["quiz"]))
+                    delta = S.apply_activity(L, a, correct / 3 * 100, f"Quiz on {plan['reading']['title']}: {correct}/3",
+                                             15 + 5 * correct)
+                    finish(a, delta, {"picks": picks, "detail": f"{correct}/3 correct · {sign(delta)}"})
+
+    elif kind == "comm":
+        p = plan["prompt"]
+        st.markdown("<div class='pm-label'>Writing task</div>", unsafe_allow_html=True)
+        st.markdown(f"**Explain {esc(p['task'])}** to {esc(p['audience'])} in {p['limit']} words or fewer.")
+        if res:
+            st.markdown(f"> {esc(res['text'])}")
+            rub = pd.DataFrame({"Criterion": ["Clarity", "Structure", "Concision", "Accuracy"],
+                                "Score": [res["clarity"], res["structure"], res["concision"], res["accuracy"]]})
+            st.dataframe(rub, hide_index=True, width="stretch",
+                         column_config={"Score": st.column_config.ProgressColumn(min_value=0, max_value=5, format="%d / 5")})
+            if res.get("feedback"):
+                st.write(res["feedback"])
+            if res.get("better_opening"):
+                st.markdown(f"**Stronger opening:** {esc(res['better_opening'])}")
+            st.caption(("Graded by the Rhetoric coach against a fixed rubric." if res["mode"] == "live"
+                        else "Offline estimate; live agents grade against the rubric.") + f" {res['wc']} words.")
+            return
+        with st.form(f"comm-{fkey}"):
+            text = st.text_area("Your explanation", placeholder="Start with the main point.", height=140, key=f"t-{fkey}")
+            if st.form_submit_button("Grade with Rhetoric coach" if LIVE else "Grade (offline estimate)", type="primary"):
+                wc = agents.word_count(text)
+                if wc < 10:
+                    st.warning("Write at least a couple of sentences first.")
+                else:
+                    with st.spinner("The Rhetoric coach is grading…"):
+                        try:
+                            r, mode = agents.grade_writing(llm, p, text)
+                        except Exception as e:
+                            llm_error(e)
+                            r, mode = agents.offline_comm(p, text, wc), "offline"
+                    total = r["clarity"] + r["structure"] + r["concision"] + r["accuracy"]
+                    delta = S.apply_activity(L, a, agents.comm_performance(r),
+                                             f"Explanation of {p['task']}: {wc} words against a {p['limit']}-word limit; rubric {total}/20", 25)
+                    finish(a, delta, {**r, "text": text.strip(), "wc": wc, "mode": mode, "detail": f"{total}/20 · {sign(delta)}"})
+
+    elif kind == "crea":
+        p = plan["prompt"]
+        st.markdown("<div class='pm-label'>Mini game · Idea round · 2 min</div>", unsafe_allow_html=True)
+        st.markdown(f"**{esc(p['task'])}** Object: {esc(p['object'])}.")
+        if res:
+            c = st.columns(3)
+            c[0].metric("Fluency", f"{res['valid']} ideas")
+            c[1].metric("Originality", f"{res['orig']:.2f}")
+            c[2].metric("Flexibility", f"{res['categories']} types")
+            if res.get("feedback"):
+                st.write(res["feedback"])
+            if res.get("most_original"):
+                st.markdown(f"**Most original:** {esc(res['most_original'])}")
+            st.caption(("Scored by the Creativity coach." if res["mode"] == "live" else "Offline estimate.")
+                       + " Fluency counts toward 12 ideas; originality runs 0 to 1." +
+                       (f" Submitted after {res['secs']} s." if res.get("secs") else ""))
+            return
+        start = ss.timers.get(fkey)
+        if start is None:
+            if st.button("Start the 2-minute timer", key=f"timer-{fkey}"):
+                ss.timers[fkey] = time.time()
+                st.rerun()
+        else:
+            countdown(fkey)
+        with st.form(f"crea-{fkey}"):
+            text = st.text_area("Your ideas, one per line", height=150, key=f"i-{fkey}")
+            if st.form_submit_button("Score with Creativity coach" if LIVE else "Score (offline estimate)", type="primary"):
+                ideas = [x.strip() for x in text.splitlines() if x.strip()][:40]
+                if len(ideas) < 2:
+                    st.warning("List at least two ideas, one per line.")
+                else:
+                    with st.spinner("The Creativity coach is scoring…"):
+                        try:
+                            r, mode = agents.score_ideas(llm, p, ideas)
+                        except Exception as e:
+                            llm_error(e)
+                            r, mode = agents.offline_aut(p, ideas), "offline"
+                    perf, orig = agents.aut_performance(r)
+                    secs = int(time.time() - start) if start else None
+                    delta = S.apply_activity(L, a, perf, f"Idea round ({p['object']}): {r['valid']} ideas, "
+                                             f"{r['categories']} categories, originality {orig:.2f}", 25)
+                    ss.timers.pop(fkey, None)
+                    finish(a, delta, {**r, "ideas": ideas, "orig": orig, "mode": mode, "secs": secs,
+                                      "detail": f"{round(perf)}/100 · {sign(delta)}"})
+
+    elif kind == "lead":
+        sc = plan["scenario"]
+        st.markdown("<div class='pm-label'>Scenario</div>", unsafe_allow_html=True)
+        st.write(sc["situation"])
+        if res:
+            best = max(o["score"] for o in sc["options"])
+            for i, o in enumerate(sc["options"]):
+                mark = "👉 " if i == res["pick"] else ""
+                st.markdown(f"{mark}{esc(o['text'])} — rated **{o['score']}**" + (" (best)" if o["score"] == best else ""))
+            st.caption(sc.get("debrief", ""))
+            return
+        with st.form(f"lead-{fkey}"):
+            pick = st.radio("What do you do?", range(4), index=None, format_func=lambda i: sc["options"][i]["text"],
+                            key=f"l-{fkey}")
+            if st.form_submit_button("Submit decision", type="primary"):
+                if pick is None:
+                    st.warning("Choose an option first.")
+                else:
+                    perf = sc["options"][pick]["score"]
+                    best = max(o["score"] for o in sc["options"])
+                    delta = S.apply_activity(L, a, perf, f"Scenario: chose an option rated {perf} (best {best})", 25)
+                    finish(a, delta, {"pick": pick, "detail": f"Rated {perf}/100 · {sign(delta)}"})
+
+    elif kind == "phys":
+        t = plan["targets"]
+        st.markdown("<div class='pm-label'>Today's session · self-reported</div>", unsafe_allow_html=True)
+        if res:
+            v = res["vals"]
+            st.write(f"Logged {v['pu']} push-ups, {v['pl']} s plank, {v['sq']} squats.")
+            return
+        with st.form(f"phys-{fkey}"):
+            c = st.columns(3)
+            pu = c[0].number_input(f"Push-ups (target {t['pushups']})", 0, 300, 0, key=f"pu-{fkey}")
+            pl = c[1].number_input(f"Plank, s (target {t['plank']})", 0, 900, 0, key=f"pl-{fkey}")
+            sq = c[2].number_input(f"Squats (target {t['squats']})", 0, 300, 0, key=f"sq-{fkey}")
+            st.caption("Scored against fixed references: 40 push-ups, 120 s plank and 50 squats each count as 100.")
+            if st.form_submit_button("Log session", type="primary"):
+                if pu + pl + sq == 0:
+                    st.warning("Enter at least one number.")
+                else:
+                    perf = agents.phys_performance(pu, pl, sq)
+                    delta = S.apply_activity(L, a, perf, f"Logged {pu} push-ups, {pl} s plank, {sq} squats", 25)
+                    finish(a, delta, {"vals": {"pu": pu, "pl": pl, "sq": sq}, "detail": f"{round(perf)}/100 · {sign(delta)}"})
+
+
+@st.fragment(run_every=1)
+def countdown(fkey):
+    start = ss.timers.get(fkey)
+    if start is None:
+        return
+    left = max(0, 120 - int(time.time() - start))
+    if left:
+        st.markdown(f"⏱️ **{left // 60}:{left % 60:02d}** left — keep writing, judge later.")
+    else:
+        st.markdown("⏱️ **Time is up.** Score your ideas when you're ready.")
+
+
+def coach_chat(a, fkey):
+    msgs = L["chats"].get(a, [])
+    with st.expander(f"Ask your {AREA[a]['agent']}", expanded=bool(msgs)):
+        for m in msgs:
+            with st.chat_message("user" if m["role"] == "learner" else "assistant"):
+                st.write(m["text"])
+        if not LIVE:
+            st.caption("Paste an API key to talk with the coach.")
+            return
+        with st.form(f"chat-{fkey}", clear_on_submit=True):
+            q = st.text_input("Question", placeholder="Why was my opening weak?", label_visibility="collapsed")
+            if st.form_submit_button("Ask") and q.strip():
+                with st.spinner("Thinking…"):
+                    try:
+                        reply = agents.coach_reply(llm, L, a, q.strip())
+                    except Exception as e:
+                        llm_error(e)
+                        return
+                L["chats"].setdefault(a, []).extend([{"role": "learner", "text": q.strip()}, {"role": "coach", "text": reply}])
+                persist()
+                st.rerun()
+
+
+def area_card(a):
+    d = AREA[a]
+    plan = L["plans"][a]
+    dn = S.done(L, a)
+    fkey = f"{a}-{S.day(L)}-{len(L['plan_history'].get(a, []))}"
+    with st.container(border=True):
+        card_header(a)
+        if plan.get("applied_adjustment"):
+            st.info(f"**Council adjustment applied:** {plan['applied_adjustment']}", icon="🔁")
+        adj = L["adjustments"].get(a)
+        if adj and not adj.get("applied"):
+            st.caption(f"🔁 The council asked for a change on Day {adj['day']}: “{adj['text']}”. "
+                       "It applies to this agent's next plan.")
+        r = plan["reading"]
+        st.markdown(f"<div class='pm-label'>Read · 3 min{' · done' if dn['read'] else ''}</div>"
+                    f"<b>{esc(r['title'])}</b><br>{esc(r['summary'])}"
+                    f"<div class='pm-take' style='--c:{d['color']}'>{esc(r['takeaway'])}</div>", unsafe_allow_html=True)
+        if not dn["read"] and st.button("Mark as read · +10 XP", key=f"read-{fkey}"):
+            dn["read"] = True
+            S.add_xp(L, 10)
+            L["log"].append({"day": S.day(L), "domain": a, "text": f"Read: {r['title']}"})
+            persist()
+            st.rerun()
+        st.divider()
+        exercise(a, plan, dn, fkey)
+        if dn.get("ex"):
+            coach_chat(a, fkey)
+        c1, c2 = st.columns([1, 1])
+        c1.caption(d["method"])
+        if c2.button("New tasks from agent", key=f"regen-{fkey}", disabled=not LIVE, width="stretch",
+                     help=None if LIVE else "Paste an API key to run the agents"):
+            with st.spinner(f"{d['agent']} is planning…"):
+                try:
+                    new = agents.generate_plan(llm, L, a)
+                except Exception as e:
+                    llm_error(e)
+                    new = None
+            if new:
+                S.set_plan(L, a, new)
+                persist()
+                flash(f"{d['agent']} set new tasks.", "ok")
+                st.rerun()
+            else:
+                st.warning("The agent's plan couldn't be read. Today's tasks are unchanged.")
+
+
+def puzzle_section():
+    cands = [a for a in L["selected"] if a in SAMPLE_PUZZLES]
+    if not cands:
+        return
+    a = cands[S.day(L) % len(cands)]
+    pz = L.get("puzzle")
+    if not pz or pz.get("area") != a:
+        pz = {"area": a, **SAMPLE_PUZZLES[a], "result": None, "source": "sample"}
+        L["puzzle"] = pz
+    d = AREA[a]
+    with st.container(border=True):
+        st.markdown(f"<div class='pm-head' style='--c:{d['color']}'><div><div class='pm-agent'>Mini game · daily puzzle · "
+                    f"{esc(d['agent'])}</div><div class='pm-area'>{esc(pz['title'])}</div></div></div>", unsafe_allow_html=True)
+        terms = [t for t, _ in pz["pairs"]]
+        meanings = [m for _, m in pz["pairs"]]
+        order = meanings[:]
+        random.Random(f"{S.day(L)}-{pz['title']}").shuffle(order)
+        res = pz.get("result")
+        if res:
+            for t, m, got in zip(terms, meanings, res["picks"]):
+                st.markdown(f"{'✅' if got == m else '❌'} **{esc(t)}** — {esc(m)}")
+            st.caption(f"{res['correct']}/4 correct · counts toward {d['name']}.")
+            return
+        with st.form(f"puzzle-{S.day(L)}-{pz['title']}"):
+            cols = st.columns(2)
+            picks = [cols[i % 2].selectbox(t, order, index=None, placeholder="Pick the meaning", key=f"pz-{S.day(L)}-{i}")
+                     for i, t in enumerate(terms)]
+            if st.form_submit_button("Check matches", type="primary"):
+                if None in picks:
+                    st.warning("Match all four terms first.")
+                else:
+                    correct = sum(p == m for p, m in zip(picks, meanings))
+                    delta = S.apply_activity(L, a, correct / 4 * 100, f"Daily puzzle ({pz['title']}): {correct}/4", 10 + 5 * correct)
+                    pz["result"] = {"picks": picks, "correct": correct}
+                    persist()
+                    flash(f"{d['name']}: {sign(delta)}, now {S.score(L, a):.1f}", "ok")
+                    st.rerun()
+        if LIVE and pz.get("source") == "sample" and st.button("New puzzle from agent", key=f"pz-new-{S.day(L)}"):
+            with st.spinner("Making a puzzle…"):
+                try:
+                    new = agents.normalize_puzzle(llm.json(agents.puzzle_prompt(L, a), tier="fast", max_tokens=600))
+                except Exception as e:
+                    llm_error(e)
+                    new = None
+            if new:
+                L["puzzle"] = {"area": a, **new, "result": None, "source": "agent"}
+                persist()
+                st.rerun()
+            else:
+                st.warning("The puzzle couldn't be read; keep the sample one.")
+
+
+with tab_today:
+    st.caption(f"{len(L['selected'])} agents · {I['label']} intensity · about {I['minutes']} minutes. "
+               "Each agent sets one reading and one exercise, and each exercise updates that area's score.")
+    b1, b2, _ = st.columns([1.4, 1, 2])
+    if b1.button("Generate today's plan with agents", type="primary", disabled=not LIVE, width="stretch",
+                 help=None if LIVE else "Paste an API key in the sidebar to run the agents"):
+        ok = 0
+        with st.status("Agents are planning…", expanded=True) as status:
+            for a in L["selected"]:
+                st.write(f"{AREA[a]['agent']}…")
+                try:
+                    new = agents.generate_plan(llm, L, a)
+                except LLMError as e:
+                    st.error(str(e))
+                    if e.kind in ("auth", "rate"):
+                        break
+                    continue
+                if new:
+                    S.set_plan(L, a, new)
+                    ok += 1
+            status.update(label=f"{ok} agent{'s' if ok != 1 else ''} set new tasks.", state="complete")
+        persist()
+        st.rerun()
+    if b2.button(f"Close out Day {S.day(L)}", width="stretch"):
+        did = S.close_day(L)
+        ss.timers = {}
+        persist()
+        flash(f"Day {S.day(L) - 1} closed. Streak: {L['streak']} days." if did
+              else f"Day {S.day(L) - 1} closed with no activity, so the streak reset.", "ok" if did else "warn")
+        st.rerun()
+
+    cols = st.columns(2, gap="medium")
+    for i, a in enumerate(L["selected"]):
+        with cols[i % 2]:
+            area_card(a)
+    puzzle_section()
+
+
+# ------------------------------------------------------------------ Progress
+
+def radar(areas, series):
+    fig = go.Figure()
+    theta = [AREA[a]["short"] for a in areas] + [AREA[areas[0]]["short"]]
+    for s_ in series:
+        r = [s_["v"][a] for a in areas] + [s_["v"][areas[0]]]
+        fig.add_trace(go.Scatterpolar(r=r, theta=theta, name=s_["name"], fill=s_.get("fill"),
+                                      line=dict(color=s_["color"], width=s_.get("w", 2), dash=s_.get("dash")),
+                                      fillcolor=s_.get("fillcolor"), mode="lines+markers" if s_.get("dots") else "lines",
+                                      marker=dict(size=7, color=s_["color"]),
+                                      hovertemplate="%{theta}: %{r:.1f}<extra>" + s_["name"] + "</extra>"))
+    fig.update_layout(polar=dict(radialaxis=dict(range=[0, 100], tickvals=[25, 50, 75, 100], gridcolor="#D8DCD3",
+                                                 tickfont=dict(size=10, color=MUTED)),
+                                 angularaxis=dict(gridcolor="#D8DCD3", tickfont=dict(size=13), rotation=90, direction="clockwise")),
+                      showlegend=True, legend=dict(orientation="h", y=-0.12), margin=dict(l=90, r=90, t=30, b=20),
+                      height=430, paper_bgcolor="rgba(0,0,0,0)")
+    return fig
+
+
+def trend(areas):
+    fig = go.Figure()
+    days = [h["day"] for h in L["history"]]
+    for a in areas:
+        vals = [h["s"][a] for h in L["history"]]
+        fig.add_trace(go.Scatter(x=days, y=vals, name=f"{AREA[a]['short']} {vals[-1]:.1f}", mode="lines",
+                                 line=dict(color=AREA[a]["color"], width=2.2)))
+        fig.add_trace(go.Scatter(x=[days[-1]], y=[vals[-1]], mode="markers", showlegend=False, hoverinfo="skip",
+                                 marker=dict(size=8, color=AREA[a]["color"], line=dict(color="white", width=2))))
+    fig.update_layout(height=330, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
+                      xaxis=dict(title="Day", gridcolor="#ECEEE9"), yaxis=dict(title="Score", gridcolor="#ECEEE9"),
+                      legend=dict(orientation="v", x=1.01, y=1), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+    return fig
+
+
+with tab_progress:
+    areas = L["selected"]
+    st.caption(f"Day {L['history'][0]['day']} to Day {S.day(L)} across {len(areas)} areas. Scores run from 0 (novice) to 100 (expert).")
+    best = figure_matches(S.today(L)["s"], areas)[0]
+    c1, c2 = st.columns([1.1, 1], gap="large")
+    with c1:
+        st.markdown("#### Shape of your skills")
+        st.plotly_chart(radar(areas, [
+            {"name": f"Day {L['history'][0]['day']}", "v": L["history"][0]["s"], "color": "#8A909C", "dash": "dash", "w": 1.5},
+            {"name": f"{best['name']}'s shape at your level", "v": scaled_profile(best["v"], S.today(L)["s"], areas),
+             "color": "#171C26", "dash": "dot", "w": 1.6},
+            {"name": f"Today (Day {S.day(L)})", "v": S.today(L)["s"], "color": ACCENT, "fill": "toself",
+             "fillcolor": "rgba(43,58,103,0.16)", "w": 2.4, "dots": True},
+        ]), width="stretch")
+    with c2:
+        st.markdown("#### Scores over time")
+        st.plotly_chart(trend(areas), width="stretch")
+        st.caption("How a score moves: every task is pitched relative to your level, as in a chess rating. Beat the "
+                   "expected result at that difficulty and the score rises; fall short and it drops slightly.")
+    rows = []
+    for a in areas:
+        last = [l for l in L["log"] if l["domain"] == a][-1:]
+        rows.append({"Area": AREA[a]["name"], f"Day {L['history'][0]['day']}": S.first_score(L, a),
+                     "7 days ago": S.days_ago(L, a, 7), "Today": S.score(L, a),
+                     "Change": round1(S.score(L, a) - S.first_score(L, a)), "Assessed by": AREA[a]["method"],
+                     "Latest activity": f"Day {last[0]['day']}: {last[0]['text']}" if last else "–"})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(format="%.1f") for c in
+                                [f"Day {L['history'][0]['day']}", "7 days ago", "Today"]} |
+                               {"Change": st.column_config.NumberColumn(format="%+.1f")})
+
+
+# ------------------------------------------------------------------ Your type
+
+with tab_type:
+    t, fam = TI["type"], TI["family"]
+    c = fam["color"]
+    edge = TI["growth_edge"]
+    st.markdown(
+        f"<div class='pm-type' style='--c:{c}'>"
+        f"<div class='pm-label'>Your role-model type · {esc(fam['name'])} family</div>"
+        f"<h2>{esc(t['name'])}</h2><div class='pm-code'>{esc(TI['full_code'])}</div>"
+        f"<p style='font-size:17px;margin:8px 0 4px'><b>{esc(t['tagline'])}</b></p>"
+        f"<p style='margin:0;max-width:70ch'>{esc(t['desc'])}</p></div>", unsafe_allow_html=True)
+    st.write("")
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        st.markdown("**Strengths**")
+        for x in t["strengths"]:
+            st.markdown(f"- {esc(x)}")
+    with k2:
+        st.markdown("**Watch out for**")
+        st.write(t["watch"])
+    with k3:
+        st.markdown("**Your growth edge**")
+        st.write(f"{AREA[edge]['name']} at {S.score(L, edge):.1f}, your lowest selected area.")
+    with k4:
+        tr = TI["trajectory"]
+        st.markdown("**Trajectory**")
+        st.write(f"{tr['label']} ({sign(tr['change'])} average over 7 days). The code's last letter: "
+                 "R rising, S steady, D slipping.")
+    if TI["first_type"]["id"] != t["id"]:
+        st.info(f"On Day {L['history'][0]['day']} your type was **{TI['first_type']['name']}**. It changed as your "
+                f"strongest areas changed.", icon="🔀")
+    if TI["close_to"]:
+        st.caption(f"Close call: your second and third areas are within 3 points, so you are near "
+                   f"**{TI['close_to']['name']}** too.")
+
+    st.markdown(f"#### Role models of {t['name']}")
+    matches = {m["name"]: m for m in figure_matches(S.today(L)["s"], L["selected"])}
+    rc = st.columns(max(1, len(TI["role_models"])))
+    for col, f in zip(rc, TI["role_models"]):
+        with col, st.container(border=True):
+            st.markdown(f"**{esc(f['name'])}**  \n<span class='pm-chip'>{esc(f['years'])}</span>", unsafe_allow_html=True)
+            st.write(f["why"])
+            st.caption(f"Shape match with you: {matches[f['name']]['pct']}%")
+
+    st.markdown("#### Closest role models by shape, any type")
+    top = list(matches.values())[:6]
+    st.dataframe(pd.DataFrame([{"Role model": m["name"], "Years": m["years"], "Type": TYPE[m["type"]]["name"],
+                                "Shape match": m["pct"]} for m in top]),
+                 hide_index=True, width="stretch",
+                 column_config={"Shape match": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%")})
+    with st.expander("How the type is worked out"):
+        st.markdown(
+            f"- Your **type** comes from your two strongest selected areas; order doesn't matter. If all your selected "
+            f"scores sit within {POLYMATH_SPREAD} points of each other, you are **The Polymath**.\n"
+            "- The **code** names those two areas; the last letter is your 7-day trajectory.\n"
+            "- **Shape match** is the Pearson correlation between your scores and a role model's hand-set profile on "
+            "your selected areas, shown as 0–100%. It compares shape, not level, so a beginner can match Socrates.\n"
+            "- Role-model profiles are archetypes set by hand for this app, not measurements of real people.")
+
+    st.markdown("#### All 16 types")
+    for fid, F in FAMILIES.items():
+        st.markdown(f"<div class='pm-fam' style='--c:{F['color']}'><b>{esc(F['name'])}</b> — {esc(F['motto'])}<br>"
+                    f"<span>{esc(F['desc'])}</span></div>", unsafe_allow_html=True)
+        cols = st.columns(4)
+        for col, T in zip(cols, [x for x in TYPES if x["family"] == fid]):
+            me = " me" if T["id"] == t["id"] else ""
+            names = ", ".join(f["name"] for f in FIGURES if f["type"] == T["id"])
+            col.markdown(f"<div class='pm-mini{me}' style='--c:{F['color']}'><div class='pm-code'>{esc(code_for(T['id']))}"
+                         f"{' · you' if me else ''}</div><b>{esc(T['name'])}</b><p>{esc(T['tagline'])}</p>"
+                         f"<p><i>{esc(names)}</i></p></div>", unsafe_allow_html=True)
+
+
+# ------------------------------------------------------------------ Council
+
+def show_report(rep, sample):
+    st.caption("Sample report from the demo data. Paste a key and convene the council for a live one." if sample
+               else f"Live report · Day {rep['day']}")
+    c1, c2 = st.columns(2, gap="large")
+    with c1:
+        st.markdown("#### Agent memos")
+        for a in L["selected"]:
+            if rep["memos"].get(a):
+                st.markdown(f"<div class='pm-memo' style='--c:{AREA[a]['color']}'><div class='pm-agent' style='--c:{AREA[a]['color']}'>"
+                            f"{esc(AREA[a]['agent'])}</div>{esc(rep['memos'][a])}</div>", unsafe_allow_html=True)
+        st.markdown("#### Curriculum adjustments")
+        adjs = rep.get("adjustments", {})
+        if not adjs:
+            st.caption("None in this report.")
+        for a, text in adjs.items():
+            if a not in AREA:
+                continue
+            cur = L["adjustments"].get(a)
+            status = "" if sample else (" · applied" if cur and cur.get("applied") and cur["text"] == text else " · pending")
+            st.markdown(f"**{AREA[a]['agent']}**{status}: {esc(text)}")
+    with c2:
+        st.markdown("#### Bridging notes")
+        for b in rep.get("bridges", []):
+            with st.container(border=True):
+                st.caption(" × ".join(b["areas"]))
+                st.write(b["insight"])
+                st.markdown(f"**Cross-area challenge:** {esc(b['challenge'])}")
+        st.markdown("#### Trajectory")
+        st.write(rep.get("trajectory") or "—")
+        st.markdown("#### Next week's focus")
+        for i, f in enumerate(rep.get("focus", []), 1):
+            st.markdown(f"{i}. {esc(f)}")
+
+
+with tab_council:
+    st.caption("Each specialist writes a memo from its own data. The orchestrator reads every memo, connects the areas, "
+               "and issues one curriculum adjustment per agent that its next plan must apply.")
+    dot = "digraph { rankdir=LR; node [shape=box style=\"rounded,filled\" fontname=Helvetica fontsize=11 color=\"#D8DCD3\" fillcolor=white];\n"
+    dot += f'orch [label="Orchestrator" fillcolor="{ACCENT}" fontcolor=white color="{ACCENT}"];\n'
+    for a in L["selected"]:
+        dot += f'{a} [label="{AREA[a]["agent"]}" fontcolor="{AREA[a]["color"]}" color="{AREA[a]["color"]}"];\n'
+        dot += f'{a} -> orch [label="memo" fontsize=9 fontcolor="#8A909C" color="#B9BEB4"];\n'
+        dot += f'orch -> {a} [label="adjustment" fontsize=9 fontcolor="#8A909C" color="{AREA[a]["color"]}" style=dashed];\n'
+    dot += "}"
+    st.graphviz_chart(dot, width="stretch")
+
+    if st.button("Convene the council", type="primary", disabled=not LIVE,
+                 help=None if LIVE else "Paste an API key in the sidebar to run the agents"):
+        with st.status("Council in session…", expanded=True) as status:
+            try:
+                rep, ok = agents.run_council(llm, L, TI, progress=st.write)
+                status.update(label=f"The council met on Day {S.day(L)}." if ok
+                              else "The orchestrator's answer couldn't be read; the memos are saved.",
+                              state="complete" if ok else "error")
+                persist()
+            except Exception as e:
+                status.update(label="The council stopped early.", state="error")
+                llm_error(e)
+        st.rerun()
+
+    rep = L.get("council")
+    show_report(rep or SAMPLE_COUNCIL, sample=rep is None)
+
+    hist = [(a, h) for a in L["selected"] for h in L["plan_history"].get(a, [])
+            if L["plans"][a].get("applied_adjustment")]
+    if hist:
+        with st.expander("Before and after: plans that applied a council adjustment"):
+            for a in L["selected"]:
+                if not L["plan_history"].get(a) or not L["plans"][a].get("applied_adjustment"):
+                    continue
+                before = L["plan_history"][a][-1]["plan"]
+                after = L["plans"][a]
+                st.markdown(f"**{AREA[a]['agent']}** — {esc(after['applied_adjustment'])}")
+                cb, ca = st.columns(2)
+                cb.caption(f"Before: {before['reading']['title']}")
+                ca.caption(f"After: {after['reading']['title']}")
+
+
+# ------------------------------------------------------------------ Setup
+
+with tab_setup:
+    st.markdown("#### Areas")
+    sel = st.multiselect("Areas to train", AREAS, default=L["selected"], format_func=lambda a: AREA[a]["name"],
+                         help=f"Each area gets its own agent. Keep at least {MIN_AREAS} so your profile has a shape.")
+    if sel != L["selected"]:
+        if len(sel) < MIN_AREAS:
+            st.warning(f"Keep at least {MIN_AREAS} areas.")
+        else:
+            L["selected"] = [a for a in AREAS if a in sel]
+            persist()
+            st.rerun()
+    st.markdown("#### Intensity")
+    inten = st.radio("Intensity", list(INTENSITY), index=list(INTENSITY).index(L["intensity"]), horizontal=True,
+                     format_func=lambda k: INTENSITY[k]["label"], label_visibility="collapsed")
+    st.caption(INTENSITY[inten]["desc"] + f" Daily goal: {INTENSITY[inten]['goal']} XP.")
+    if inten != L["intensity"]:
+        L["intensity"] = inten
+        persist()
+        st.rerun()
+    st.markdown("#### Agents and how each area is measured")
+    st.dataframe(pd.DataFrame([{"Area": AREA[a]["name"], "Agent": AREA[a]["agent"], "Assessed by": AREA[a]["method"],
+                                "Selected": a in L["selected"]} for a in AREAS]), hide_index=True, width="stretch")
+    st.caption("Your API key stays in this browser session: it is sent to Anthropic with each request and is never "
+               "saved or logged by this app. The code is public, so you can check.")
