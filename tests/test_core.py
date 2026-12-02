@@ -201,3 +201,59 @@ def test_builtin_people_match_figures():
 def test_research_prompt_restricts_to_public_figures():
     pr = agents.person_prompt("Someone")
     assert "public figures" in pr and "private" in pr and "minor" in pr
+
+
+
+# ---------- AI providers
+
+from types import SimpleNamespace
+from polymath import llm as L
+
+
+def test_detect_provider_from_key():
+    assert L.detect_provider("sk-ant-abc") == "anthropic"
+    assert L.detect_provider("sk-or-v1-abc") == "openrouter"
+    assert L.detect_provider("sk-proj-abc") == "openai"
+
+
+def test_make_llm_needs_model_and_url_for_generic_provider():
+    with pytest.raises(L.LLMError):
+        L.make_llm("compatible", "k", "some-model", None)
+    with pytest.raises(L.LLMError):
+        L.make_llm("compatible", "k", "", "https://example.com/v1")
+    c = L.make_llm("compatible", "k", "llama-3", "https://example.com/v1")
+    assert c.can_search is False and c.models["main"] == "llama-3"
+
+
+class _FakeCompletions:
+    def __init__(self, content, annotations=None):
+        self.content, self.annotations, self.kwargs = content, annotations or [], None
+
+    def create(self, **kwargs):
+        self.kwargs = kwargs
+        msg = SimpleNamespace(content=self.content, annotations=self.annotations, model_extra={})
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+
+def test_openrouter_research_reads_citations():
+    c = L.make_llm("openrouter", "sk-or-x")
+    fake = _FakeCompletions('{"name": "X"}', [{"type": "url_citation", "url_citation": {"url": "https://a.org", "title": "A"}}])
+    c.client = SimpleNamespace(chat=SimpleNamespace(completions=fake))
+    text, sources = c.research("prompt")
+    assert text == '{"name": "X"}' and sources == [{"url": "https://a.org", "title": "A"}]
+    assert fake.kwargs["tools"] == [{"type": "openrouter:web_search"}] and fake.kwargs["model"] == "openrouter/auto"
+
+
+def test_openai_uses_completion_token_parameter_and_json():
+    c = L.make_llm("openai", "sk-x")
+    fake = _FakeCompletions('Sure: {"ok": true}')
+    c.client = SimpleNamespace(chat=SimpleNamespace(completions=fake))
+    assert c.json("prompt") == {"ok": True}
+    assert "max_completion_tokens" in fake.kwargs and fake.kwargs["messages"][0]["role"] == "system"
+
+
+def test_generic_provider_research_has_no_sources():
+    c = L.make_llm("compatible", "k", "m", "https://example.com/v1")
+    c.client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions('{"a": 1}')))
+    assert c.research("p") == ('{"a": 1}', [])
+    assert "no web search" in agents.person_prompt("X", can_search=False)

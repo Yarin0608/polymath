@@ -316,11 +316,15 @@ PERSON_AREAS = {"comm": "Communication", "soft": "Software (technical and engine
                 "fin": "Financial knowledge", "crea": "Creativity"}
 
 
-def person_prompt(name: str) -> str:
+def person_prompt(name: str, can_search: bool = True) -> str:
     areas = "\n".join(f"- {v}" for v in PERSON_AREAS.values())
+    how = ("Use web search to find evidence from this person's documented public work, then rate them."
+           if can_search else
+           "You have no web search: rate them from what you reliably know about their documented public work, "
+           "and set confidence to low where you are unsure.")
     return (
         "You are Polymath's research agent. A learner wants to compare their skill profile with "
-        f'"{name}". Use web search to find evidence from this person\'s documented public work, then rate them.\n'
+        f'"{name}". {how}\n'
         "Rules:\n"
         "- Only rate well-known public figures, living or historical, from their documented public work and "
         "achievements. If the name is a private individual, a minor, or you can't find reliable public information, "
@@ -378,10 +382,14 @@ def normalize_person(j, sources=None, day=None):
 
 
 def research_person(llm, name, day=None):
-    """Search the web and rate a public figure on the six areas."""
-    text, sources = llm.research(person_prompt(name))
+    """Rate a public figure on the six areas, using web search where the provider offers it."""
     from .llm import parse_json
-    return normalize_person(parse_json(text), sources, day)
+    can_search = getattr(llm, "can_search", False)
+    text, sources = llm.research(person_prompt(name, can_search))
+    p = normalize_person(parse_json(text), sources, day)
+    p["method"] = "web search" if (sources or getattr(llm, "can_search", False)) else "model knowledge"
+    p["provider"] = getattr(llm, "provider", "")
+    return p
 
 
 # ---------------------------------------------------------------- council

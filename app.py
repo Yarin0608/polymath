@@ -20,7 +20,7 @@ from polymath import agents, store
 from polymath import state as S
 from polymath.areas import AREA, AREAS, INTENSITY, MIN_AREAS
 from polymath.content import SAMPLE_COUNCIL, SAMPLE_PUZZLES
-from polymath.llm import LLM, LLMError, MODEL_FAST, MODEL_MAIN
+from polymath.llm import PROVIDERS, LLMError, MODEL_FAST, MODEL_MAIN, detect_provider, from_env, make_llm
 from polymath.role_models import (FAMILIES, FIGURES, TYPE, TYPES, POLYMATH_SPREAD, builtin_people, code_for, compare,
                                   describe, figure_matches, person_type, rated_areas)
 from polymath.scoring import round1, scaled_profile, sign
@@ -137,14 +137,27 @@ def persist():
 
 
 def get_llm():
-    """A client for the pasted key, or for ANTHROPIC_API_KEY when running locally."""
-    key = (ss.get("api_key") or "").strip() or os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not key:
-        return None
-    key_id = hashlib.sha256(key.encode()).hexdigest()  # compare keys without keeping a second copy
-    if ss.get("_llm_key_id") != key_id or "_llm" not in ss:
-        ss._llm = LLM(key)
-        ss._llm_key_id = key_id
+    """A client for the pasted key and chosen provider, or for a key in the environment on local runs."""
+    key = (ss.get("api_key") or "").strip()
+    if key:
+        choice = ss.get("provider_choice", "auto")
+        provider = detect_provider(key) if choice == "auto" else choice
+        model = (ss.get("model_name") or "").strip() or None if provider != "anthropic" else None
+        base_url = (ss.get("base_url") or "").strip() or None
+    else:
+        env = from_env()
+        if not env:
+            ss.pop("_llm", None)
+            return None
+        provider, key, model, base_url = env
+    sig = hashlib.sha256(f"{provider}|{model}|{base_url}|{key}".encode()).hexdigest()  # no second copy of the key
+    if ss.get("_llm_sig") != sig or "_llm" not in ss:
+        try:
+            ss._llm = make_llm(provider, key, model, base_url)
+            ss._llm_err = None
+        except LLMError as e:
+            ss._llm, ss._llm_err = None, str(e)
+        ss._llm_sig = sig
     return ss._llm
 
 
@@ -236,21 +249,44 @@ with st.sidebar:
                 st.rerun()
 
     st.divider()
-    st.markdown("**Claude API key**")
+    st.markdown("**AI provider and key**")
+    prov_opts = ["auto"] + list(PROVIDERS)
+    st.selectbox("Provider", prov_opts, key="provider_choice", label_visibility="collapsed",
+                 format_func=lambda p: "Detect from key" if p == "auto" else PROVIDERS[p]["label"])
     st.text_input("API key", type="password", key="api_key", label_visibility="collapsed",
-                  placeholder="sk-ant-…", help="Used only for this browser session. It is not saved or logged.")
+                  placeholder="Paste an API key (Anthropic, OpenRouter, OpenAI…)",
+                  help="Used only for this browser session. It is not saved or logged.")
+    _key = (ss.get("api_key") or "").strip()
+    _prov = (detect_provider(_key) if ss.get("provider_choice", "auto") == "auto" else ss.get("provider_choice")) if _key else None
+    if _prov and _prov != "anthropic":
+        if ss.get("_model_for") != _prov:  # prefill the default model when the provider changes
+            ss.model_name = PROVIDERS[_prov]["model"]
+            ss._model_for = _prov
+        st.text_input("Model", key="model_name",
+                      help="Any model your provider offers: on OpenRouter for example openrouter/auto, "
+                           "openai/gpt-5.2 or an anthropic/… or google/… model; on OpenAI for example gpt-5.2.")
+        if _prov == "compatible":
+            st.text_input("Base URL", key="base_url", placeholder="https://api.groq.com/openai/v1",
+                          help="The provider's OpenAI-compatible endpoint, usually ending in /v1.")
     if LIVE:
-        st.success("Live agents on", icon="🟢")
+        st.success(f"Live agents on · {PROVIDERS[llm.provider]['label']}", icon="🟢")
+        if not llm.can_search:
+            st.caption("This provider has no web search here, so researched people are rated from the model's "
+                       "own knowledge, without sources.")
         if st.button("Test key", width="stretch"):
             try:
                 llm.check()
                 st.toast("The key works.", icon="✅")
             except Exception as e:
                 llm_error(e)
+    elif ss.get("_llm_err") and _key:
+        st.error(ss._llm_err)
     else:
         st.info("Demo mode: sample tasks and offline estimates. Paste a key to run the agents live.", icon="⚪")
-    st.caption(f"Models: {MODEL_MAIN} for grading, research and the council; {MODEL_FAST} for plans and chat. "
-               "Calls are billed to the key's account.")
+    if LIVE and llm.provider == "anthropic":
+        st.caption(f"Models: {MODEL_MAIN} for grading, research and the council; {MODEL_FAST} for plans and chat.")
+    st.caption("Calls are billed to the key's account. Prompts were tuned on Claude; weaker models may give "
+               "answers the app can't read, and the app then falls back to sample content.")
 
     st.divider()
     st.markdown("**Save your progress**")
@@ -655,10 +691,11 @@ def radar(areas, series, height=430):
                                       fillcolor=s_.get("fillcolor"), mode="lines+markers" if s_.get("dots") else "lines",
                                       marker=dict(size=7, color=s_["color"]),
                                       hovertemplate="%{theta}: %{r:.1f}<extra>" + s_["name"] + "</extra>"))
-    fig.update_layout(polar=dict(radialaxis=dict(range=[0, 100], tickvals=[25, 50, 75, 100], gridcolor="#D8DCD3",
+    fig.update_layout(polar=dict(domain=dict(x=[0.14, 0.86], y=[0.04, 0.96]),
+                                 radialaxis=dict(range=[0, 100], tickvals=[25, 50, 75, 100], gridcolor="#D8DCD3",
                                                  tickfont=dict(size=10, color=MUTED)),
                                  angularaxis=dict(gridcolor="#D8DCD3", tickfont=dict(size=13), rotation=90, direction="clockwise")),
-                      showlegend=True, legend=dict(orientation="h", y=-0.12), margin=dict(l=90, r=90, t=30, b=20),
+                      showlegend=True, legend=dict(orientation="h", y=-0.12), margin=dict(l=20, r=20, t=30, b=20),
                       height=height, paper_bgcolor="rgba(0,0,0,0)")
     return fig
 
@@ -762,8 +799,10 @@ with tab_compare:
             if not LIVE:
                 st.caption("Paste an API key in the sidebar to research someone new.")
             else:
-                st.caption("Public figures only. The agent uses web search (about 1¢ per search, billed to your key) "
-                           "and rates documented public work, not private life.")
+                st.caption("Public figures only. The agent rates documented public work, not private life. "
+                           + ("It searches the web first; searches are billed to your key."
+                              if llm.can_search else "Your provider has no web search here, so ratings come from "
+                              "the model's own knowledge, without sources."))
             if go_btn and new_name.strip():
                 existing = next((p for p in L.get("people", []) if p["name"].lower() == new_name.strip().lower()), None)
                 if existing:
@@ -799,7 +838,8 @@ with tab_compare:
         with c2:
             fam_c = FAMILIES[ptype["family"]]["color"] if ptype else MUTED
             badge = ("Hand-set archetype" if not P.get("custom")
-                     else f"AI estimate · {P['confidence']} confidence · researched on Day {P.get('researched_day') or '?'}")
+                     else f"AI estimate from {P.get('method', 'web search')} · {P['confidence']} confidence · "
+                          f"researched on Day {P.get('researched_day') or '?'}")
             st.markdown(f"<div class='pm-type' style='--c:{fam_c}'><div class='pm-label'>{esc(badge)}</div>"
                         f"<h2 style='font-size:26px'>{esc(P['name'])}</h2>"
                         f"<div class='pm-code'>{esc(P['years'])}"

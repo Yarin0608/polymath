@@ -39,7 +39,7 @@ Requires Python 3.10 or later.
 git clone <your-repo-url> polymath && cd polymath
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env                                   # then add your ANTHROPIC_API_KEY
+cp .env.example .env                                   # then add one provider's API key
 streamlit run app.py
 ```
 
@@ -57,17 +57,27 @@ pytest -q
 
 1. Push this folder to a public GitHub repository. Check that `.env` is **not** committed; `.gitignore` excludes it.
 2. Sign in at https://share.streamlit.io with GitHub, choose **Create app**, select the repository and set the main file to `app.py`.
-3. Do **not** add `ANTHROPIC_API_KEY` to the app's secrets. Visitors paste their own key in the sidebar, so their usage is billed to them.
+3. Do **not** add any API key to the app's secrets. Visitors paste their own key in the sidebar, so their usage is billed to them.
 4. Leave `POLYMATH_DB_PATH` unset. Without sign-in, each visitor's progress stays in their browser session, and they can download it as JSON.
 5. Optional: add Google sign-in and a free database so progress is saved per account. Follow [docs/LOGIN_SETUP.md](docs/LOGIN_SETUP.md).
 
 Apps on the free tier sleep after 12 hours without visits; open the link a few minutes before a demo.
 
-## API keys and privacy
+## AI providers, keys and privacy
 
-- A pasted key is kept only in that browser session. It is sent to Anthropic with each request and is never written to disk or logs.
-- Without a key the app works in demo mode. With a key, models are `claude-sonnet-5-5` for grading, research and the council and `claude-haiku-5-5` for plans, puzzles and chat. Override them with `POLYMATH_MODEL_MAIN` and `POLYMATH_MODEL_FAST`.
-- Researching a person uses Anthropic's web search tool (up to 5 searches per person), billed to the key's account on top of tokens.
+Paste a key in the sidebar; the provider is detected from the key, or pick it from the menu.
+
+| Provider | Models | Web search for "Compare" research |
+|---|---|---|
+| **Anthropic** (default, `sk-ant-…`) | `claude-sonnet-5-5` for grading, research and the council; `claude-haiku-5-5` for plans and chat | Yes, Anthropic's web search tool |
+| **OpenRouter** (`sk-or-…`) | Any OpenRouter model; default `openrouter/auto` | Yes, OpenRouter's web search tool |
+| **OpenAI** | Default `gpt-5.2`, or any model on your account | Yes, through the Responses API |
+| **Other OpenAI-compatible API** | Enter the base URL and model (Groq, Together, Mistral, DeepSeek, a local Ollama server…) | No: people are rated from the model's own knowledge and the app says so |
+
+- All provider-specific code is in `polymath/llm.py`; the rest of the app is provider-neutral.
+- The prompts were tuned on Claude. Weaker models more often return answers the app can't read; the app then falls back to sample content or offline estimates instead of failing.
+- A pasted key is kept only in that browser session. It is sent to the provider with each request and is never written to disk or logs. Calls, including web searches, are billed to the key's account.
+- Without a key the app works in demo mode.
 - The research agent only rates well-known public figures, from documented public work. It declines private individuals and minors and uses nothing about health, family or private life.
 - With Google sign-in, the app receives only the person's name and email address.
 
@@ -80,7 +90,7 @@ polymath/scoring.py     Elo-style update, Pearson correlation, profile scaling
 polymath/state.py       learner state, demo learner (seed 1710), day close-out
 polymath/agents.py      specialist prompts and validators, grading, coach chat, puzzle, research, council
 polymath/role_models.py 16 types, 4 families, 35 role models, type, shape-match and comparison logic
-polymath/llm.py         Anthropic client wrapper (bring your own key), including web-search research
+polymath/llm.py         provider layer: Anthropic, OpenRouter, OpenAI, any OpenAI-compatible API; web-search research
 polymath/store.py       optional storage: hosted Postgres (DATABASE_URL) or local SQLite
 docs/LOGIN_SETUP.md     Google sign-in and database setup
 polymath/content.py     sample plans, puzzles and council report for demo mode

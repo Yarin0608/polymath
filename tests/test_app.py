@@ -12,6 +12,8 @@ from polymath.content import SAMPLE_PLANS
 
 class FakeLLM:
     """Returns well-formed replies so the live code paths can be tested without a key."""
+    provider = "anthropic"
+    can_search = True
 
     def __init__(self, *a, **k):
         self.calls = []
@@ -66,7 +68,8 @@ def run(at, timeout=30):
 
 
 def test_demo_mode_renders_all_tabs(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for _v in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "POLYMATH_API_KEY"):
+        monkeypatch.delenv(_v, raising=False)
     at = run(AppTest.from_file("../app.py", default_timeout=30))
     assert len(at.tabs) == 6
     md = " ".join(m.value for m in at.markdown)
@@ -74,7 +77,8 @@ def test_demo_mode_renders_all_tabs(monkeypatch):
 
 
 def test_demo_quiz_and_close_day(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for _v in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "POLYMATH_API_KEY"):
+        monkeypatch.delenv(_v, raising=False)
     at = run(AppTest.from_file("../app.py", default_timeout=30))
     radios = [r for r in at.radio if r.key and r.key.startswith("q-fin-")]
     assert len(radios) == 3
@@ -92,7 +96,7 @@ def test_demo_quiz_and_close_day(monkeypatch):
 
 def test_live_paths_with_fake_llm(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
-    monkeypatch.setattr(polymath.llm, "LLM", FakeLLM)
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
     at = run(AppTest.from_file("../app.py", default_timeout=30))
     # Council issues adjustments
     [b for b in at.button if b.label == "Convene the council"][0].click()
@@ -119,7 +123,7 @@ def test_live_paths_with_fake_llm(monkeypatch):
 
 def test_compare_tab_research_and_gap_button(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
-    monkeypatch.setattr(polymath.llm, "LLM", FakeLLM)
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
     at = run(AppTest.from_file("../app.py", default_timeout=30))
     sb = [s for s in at.selectbox if s.label == "Compare with"][0]
     assert "b-" in sb.value  # starts on the closest built-in role model
@@ -139,10 +143,31 @@ def test_compare_tab_research_and_gap_button(monkeypatch):
 
 
 def test_sign_in_button_when_google_is_configured(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for _v in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "POLYMATH_API_KEY"):
+        monkeypatch.delenv(_v, raising=False)
     at = AppTest.from_file("../app.py", default_timeout=30)
     at.secrets["auth"] = {"redirect_uri": "http://localhost:8501/oauth2callback", "cookie_secret": "x",
                           "google": {"client_id": "x", "client_secret": "x",
                                      "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration"}}
     run(at)
     assert any(b.label == "Sign in with Google" for b in at.button)
+
+
+def test_pasted_openrouter_key_selects_openrouter(monkeypatch):
+    for v in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "POLYMATH_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
+    seen = {}
+
+    def fake_make(provider, key, model=None, base_url=None):
+        seen.update(provider=provider, model=model)
+        f = FakeLLM()
+        f.provider, f.can_search = provider, provider != "compatible"
+        return f
+    monkeypatch.setattr(polymath.llm, "make_llm", fake_make)
+    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    [t for t in at.text_input if t.key == "api_key"][0].set_value("sk-or-test")
+    run(at)
+    run(at)  # second run picks up the prefilled model field
+    assert seen["provider"] == "openrouter"
+    assert any(t.key == "model_name" and t.value == "openrouter/auto" for t in at.text_input)
+    assert any("OpenRouter" in s.value for s in at.success)
