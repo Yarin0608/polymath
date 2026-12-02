@@ -9,6 +9,7 @@ from streamlit.testing.v1 import AppTest
 import polymath.auth
 import polymath.llm
 from polymath import state as S
+from polymath.areas import AREAS
 from polymath.content import SAMPLE_PLANS
 
 
@@ -197,36 +198,73 @@ def test_pasted_openrouter_key_selects_openrouter(monkeypatch):
     assert any("OpenRouter" in s.value for s in at.success)
 
 
-def test_first_visit_shows_area_picker_then_demo(monkeypatch):
+def click(at, key):
+    at.button(key=key).click()
+    return run(at)
+
+
+def walk_to_areas(at, name="Yarin"):
+    """Start screen → name → area bubbles, for a visitor who isn't signed in."""
+    click(at, "ob-begin")
+    at.text_input(key="ob-name").set_value(name)
+    return click(at, "ob-next")
+
+
+def finish_setup(at, level=2, intensity="standard"):
+    """Answer every level question, pick an intensity, skip the key if asked, and start."""
+    while at.session_state["ob"]["step"] == "level":
+        click(at, f"opt-lvl-{level}")
+    click(at, f"opt-int-{intensity}")
+    if at.session_state["ob"]["step"] == "key":
+        click(at, "ob-skip")
+    assert at.session_state["ob"]["step"] == "ready"
+    return click(at, "ob-next")
+
+
+def test_first_visit_shows_start_screen_then_demo(monkeypatch):
     no_keys(monkeypatch)
     at = run(new_app(skip_onboarding=False))
     assert len(at.tabs) == 0
-    assert any("Welcome to Polymath" in m.value for m in at.markdown)
-    assert len([c for c in at.checkbox if c.key and c.key.startswith("ob-core-")]) == 6
-    button(at, "Explore the demo first").click()
-    run(at)
+    assert [b.key for b in at.button if b.key and b.key.startswith("ob-")][:2] == ["ob-begin", "ob-demo"]
+    click(at, "ob-demo")
     assert len(at.tabs) == 6 and at.session_state["learner"]["demo"]
 
 
-def test_onboarding_with_own_area_offline(monkeypatch):
+def test_one_question_per_screen_with_bubbles_and_own_area(monkeypatch):
     no_keys(monkeypatch)
-    at = run(new_app(skip_onboarding=False))
-    at.checkbox(key="ob-core-comm").check()
-    at.checkbox(key="ob-core-fin").check()
-    run(at)
-    [t for t in at.text_input if t.label == "Area name"][0].set_value("Guitar")
-    [t for t in at.text_input if t.label.startswith("What do you want")][0].set_value("Fingerstyle songs")
-    [s_ for s_ in at.selectbox if s_.label == "Exercise format"][0].set_value("practice")
-    button(at, "Add area").click()
-    run(at)
-    assert at.session_state["ob_custom"][0]["name"] == "Guitar"
-    at.text_input(key="ob-name").set_value("Yarin")
-    at.slider(key="ob-rate-c-Guitar").set_value(20)
-    button(at, "Start training").click()
-    run(at)
+    at = walk_to_areas(run(new_app(skip_onboarding=False)))
+    assert at.session_state["ob"]["step"] == "areas"
+    assert {b.key for b in at.button if b.key and b.key.startswith("bub-")} == {f"bub-{a}" for a in AREAS} | {"bub-add"}
+    assert at.button(key="ob-next").disabled
+    for a in ("comm", "fin"):
+        click(at, f"bub-{a}")
+    click(at, "bub-crea")
+    click(at, "bub-crea")  # tapping again deselects
+    assert at.session_state["ob"]["core"] == ["comm", "fin"]
+    # Add an area of your own: name, goal, format, one screen each
+    click(at, "bub-add")
+    at.text_input(key="ob-own-name").set_value("Guitar")
+    click(at, "ob-next")
+    at.text_input(key="ob-own-goal").set_value("Fingerstyle songs")
+    click(at, "ob-next")
+    click(at, "opt-fmt-practice")
+    assert at.session_state["ob"]["step"] == "areas" and at.button(key="bub-own0").label == "✓ Guitar"
+    assert not at.button(key="ob-next").disabled
+    click(at, "ob-next")
+    # One level question per area, in order
+    asked = []
+    while at.session_state["ob"]["step"] == "level":
+        asked.append(next(m.value for m in at.markdown if "How would you rate" in m.value))
+        click(at, "opt-lvl-1" if "Guitar" in asked[-1] else "opt-lvl-2")
+    assert ["Communication" in asked[0], "Financial knowledge" in asked[1], "Guitar" in asked[2]] == [True] * 3
+    click(at, "opt-int-light")
+    assert at.session_state["ob"]["step"] == "key"  # no key yet, so the app asks for one
+    click(at, "ob-skip")
+    click(at, "ob-next")
     L = at.session_state["learner"]
-    assert L["selected"] == ["comm", "fin", "x-guitar"] and not L["demo"]
-    assert L["history"][0]["s"]["x-guitar"] == 20 and L["custom_areas"]["x-guitar"]["focus"] == "Fingerstyle songs"
+    assert L["name"] == "Yarin" and L["intensity"] == "light" and L["selected"] == ["comm", "fin", "x-guitar"]
+    assert L["history"][0]["s"]["comm"] == 50 and L["history"][0]["s"]["x-guitar"] == 30
+    assert L["custom_areas"]["x-guitar"]["focus"] == "Fingerstyle songs"
     assert len(at.tabs) == 6
     md = " ".join(m.value for m in at.markdown)
     assert "No type yet" in md and "Not yet" in md  # only two core areas, so no type
@@ -236,28 +274,85 @@ def test_onboarding_with_own_area_offline(monkeypatch):
     button(at, "Log practice").click()
     run(at)
     L = at.session_state["learner"]
-    assert L["log"][-1]["domain"] == "x-guitar" and S.score(L, "x-guitar") > 20
+    assert L["log"][-1]["domain"] == "x-guitar" and S.score(L, "x-guitar") > 30
 
 
-def test_onboarding_live_writes_tasks_for_own_area_and_council_uses_it(monkeypatch):
+def test_back_buttons_keep_answers(monkeypatch):
+    no_keys(monkeypatch)
+    at = walk_to_areas(run(new_app(skip_onboarding=False)))
+    for a in ("comm", "fin", "lead"):
+        click(at, f"bub-{a}")
+    click(at, "ob-next")
+    click(at, "opt-lvl-4")
+    click(at, "ob-back")
+    assert at.session_state["ob"]["li"] == 0 and at.button(key="opt-lvl-4").label.startswith("✓")
+    click(at, "ob-back")
+    assert at.session_state["ob"]["step"] == "areas" and set(at.session_state["ob"]["core"]) == {"comm", "fin", "lead"}
+
+
+def test_key_screen_connects_for_this_session(monkeypatch):
+    no_keys(monkeypatch)
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
+    at = walk_to_areas(run(new_app(skip_onboarding=False)))
+    for a in ("comm", "fin", "lead"):
+        click(at, f"bub-{a}")
+    click(at, "ob-next")
+    while at.session_state["ob"]["step"] == "level":
+        click(at, "opt-lvl-2")
+    click(at, "opt-int-standard")
+    at.text_input(key="ob-key").set_value("sk-ant-api03-test-key-1111")
+    click(at, "ob-next")
+    assert at.session_state["ob"]["step"] == "ready" and at.session_state["api_key"] == "sk-ant-api03-test-key-1111"
+    click(at, "ob-next")
+    assert any("Live agents on" in s.value for s in at.success)
+
+
+def test_onboarding_live_writes_tasks_for_own_area(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
-    at = run(new_app(skip_onboarding=False))
+    at = walk_to_areas(run(new_app(skip_onboarding=False)))
     for a in ("comm", "fin", "lead"):
-        at.checkbox(key=f"ob-core-{a}").check()
-    run(at)
-    [t for t in at.text_input if t.label == "Area name"][0].set_value("Japanese")
-    button(at, "Add area").click()  # default format is Quiz
-    run(at)
-    at.text_input(key="ob-name").set_value("Yarin")
-    button(at, "Start training").click()
-    run(at)
+        click(at, f"bub-{a}")
+    click(at, "bub-add")
+    at.text_input(key="ob-own-name").set_value("Japanese")
+    click(at, "ob-next")
+    click(at, "ob-skip")
+    click(at, "opt-fmt-quiz")
+    click(at, "ob-next")
+    finish_setup(at)  # live, so there is no key screen
     L = at.session_state["learner"]
     plan = L["plans"]["x-japanese"]
     assert not plan.get("pending") and plan["reading"]["title"] == "Keigo basics" and len(plan["quiz"]) == 3
     assert L["plan_history"]["x-japanese"] == []
     md = " ".join(m.value for m in at.markdown)
     assert "Japanese coach" in md and "No type yet" not in md
+
+
+def test_login_screen_when_google_is_set_up(monkeypatch):
+    no_keys(monkeypatch)
+    at = new_app(skip_onboarding=False)
+    at.secrets["auth"] = AUTH_SECRETS
+    run(at)
+    assert at.button(key="ob-google").label == "Continue with Google"
+    assert at.button(key="ob-demo") and at.button(key="ob-guest")
+
+
+def test_signed_in_user_skips_to_areas_or_to_today(monkeypatch, tmp_path):
+    from polymath import store
+    db = tmp_path / "p.db"
+    signed_in_app(monkeypatch, db)  # sets up the signed-in user, database and secret
+    at2 = AppTest.from_file("../app.py", default_timeout=30)
+    at2.secrets["auth"] = AUTH_SECRETS
+    run(at2)
+    assert at2.session_state["ob"]["step"] == "areas"  # no start screen, no name question
+    assert any("Yarin" in m.value and "get better at" in m.value for m in at2.markdown)
+    # Someone with saved progress goes straight to today's training
+    learner = S.new_learner("Yarin", ["comm", "fin", "lead"], "standard", {})
+    store.save(learner, "yarin@example.com")
+    at3 = AppTest.from_file("../app.py", default_timeout=30)
+    at3.secrets["auth"] = AUTH_SECRETS
+    run(at3)
+    assert len(at3.tabs) == 6 and not at3.session_state["onboarding"]
 
 
 def test_setup_adds_rates_and_deletes_own_area(monkeypatch):

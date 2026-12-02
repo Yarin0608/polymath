@@ -8,7 +8,7 @@ CPSC 1710 (Yale, Fall 2026) final project.
 
 | Feature | How it works |
 |---|---|
-| **Choose your areas on first use** | A first-visit page lets you tick any of the six core areas, add your own, rate yourself and start, or explore the demo instead. Pick at least three areas in total. You can change them any time in Setup. |
+| **App-style first run** | One question per screen: sign in with Google (or try the demo), tap the areas you want as bubbles, add your own, rate yourself on each, pick an intensity, connect an AI key, and start. Returning signed-in users go straight to today's training. Areas can be changed any time in Setup. |
 | **Six core areas, one agent each** | Communication (Rhetoric coach), Software (Systems tutor), Physical strength (Strength coach), Leadership (Leadership mentor), Financial knowledge (Finance tutor), Creativity (Creativity coach). |
 | **Areas you add yourself** | Up to four, such as Japanese, Guitar or Public speaking, each with an optional goal and an exercise format: quiz, written answer, scenario, idea round or practice log. A coach for that area writes tasks on exactly that subject, the score appears on every chart, the council includes it, and the research agent rates people on it too. |
 | **Measurement that fits each area** | Adaptive quizzes (software, finance), rubric-graded writing (communication), the Alternative Uses Test (creativity), situational-judgment scenarios (leadership), self-logged workouts (physical). |

@@ -18,7 +18,7 @@ import streamlit as st
 
 from polymath import agents, auth, store, vault
 from polymath import state as S
-from polymath.areas import (AREA, AREAS, CUSTOM_KINDS, INTENSITY, MAX_CUSTOM, MIN_AREAS, MIN_CORE, all_keys, area_map,
+from polymath.areas import (AREA, AREAS, CUSTOM_COLORS, CUSTOM_KINDS, INTENSITY, MAX_CUSTOM, MIN_AREAS, MIN_CORE, all_keys, area_map,
                             clean_name, core_of, name_taken, ordered)
 from polymath.content import SAMPLE_COUNCIL, SAMPLE_PUZZLES
 from polymath.llm import PROVIDERS, LLMError, MODEL_FAST, MODEL_MAIN, detect_provider, from_env, make_llm
@@ -213,6 +213,11 @@ A = area_map(L)               # core areas plus the learner's own
 CORE_SEL = core_of(L["selected"])
 HAS_TYPE = len(CORE_SEL) >= MIN_CORE
 ss.setdefault("timers", {})
+if "_ob_key" in ss:  # a key entered during first-run setup and not saved to an account: this session only
+    _rec = ss.pop("_ob_key")
+    ss.api_key, ss.provider_choice = _rec["key"], _rec["provider"]
+    if _rec.get("model"):
+        ss.model_name, ss._model_for = _rec["model"], _rec["provider"]
 llm = get_llm()
 LIVE = llm is not None
 
@@ -258,6 +263,7 @@ with st.sidebar:
                  help="Choose your areas, add your own and rate yourself"):
         ss.onboarding = True
         ss.ob_from = "button"
+        ss.pop("ob", None)
         st.rerun()
 
     if store.enabled() and not store.is_shared() and not AUTH:
@@ -417,83 +423,375 @@ def add_area_form(form_key, taken_extra=(), with_rating=False):
     return {"name": nm, "focus": focus.strip(), "kind": kind, "rating": rating}
 
 
-def onboarding():
-    drafts = ss.setdefault("ob_custom", [])
-    st.markdown("## Welcome to Polymath")
-    st.write("Choose the areas you want to grow in. Each area gets its own AI coach that sets a short reading and "
-             "an exercise every day, grades your work and moves your score. You can change your areas any time in Setup.")
-    b1, b2, _ = st.columns([1.1, 1.1, 2.4])
-    if b1.button("Explore the demo first", width="stretch", help="30 days of example data, no setup"):
-        ss.learner = S.demo_learner()
+LEVELS = [("Just starting", 15), ("A little experience", 30), ("Comfortable", 50), ("Strong", 70), ("Expert", 88)]
+LEVEL_NAME = {v: label for label, v in LEVELS}
+BUBBLE_SIZES = [138, 118, 150, 124, 142, 112, 130, 120, 146, 116, 128]
+OB_MAIN = ["areas", "level", "intensity", "key", "ready"]
+
+
+def ob():
+    return ss.setdefault("ob", {"step": "start", "core": [], "custom": [], "levels": {}, "intensity": None, "li": 0,
+                                "draft": {}, "name": ""})
+
+
+def ob_go(step, **kw):
+    o = ob()
+    o.update(kw)
+    o["step"] = step
+    st.rerun()
+
+
+def ob_chosen():
+    """Chosen areas in order: core keys, then the ids of the learner's own areas that are switched on."""
+    o = ob()
+    return [a for a in AREAS if a in o["core"]] + [c["id"] for c in o["custom"] if c["on"]]
+
+
+def ob_info(k):
+    if k in AREA:
+        return AREA[k]
+    c = next(c for c in ob()["custom"] if c["id"] == k)
+    return {"name": c["name"], "agent": f"{c['name']} coach", "color": c["color"],
+            "method": CUSTOM_KINDS[c["kind"]]["method"], "focus": c.get("focus", "")}
+
+
+def ob_css():
+    """App-like screens: no sidebar, a narrow centered column, round bubbles and big option cards."""
+    o = ob()
+    rules = ["""
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"],
+[data-testid="collapsedControl"] {display:none !important;}
+.block-container {max-width: 760px; padding-top: 2.6rem;}
+.pm-hero {text-align:center; margin: 6vh 0 26px;}
+.pm-hero .pm-logo {font-size: 54px; line-height: 1; color: #2B3A67;}
+.pm-hero h1 {font-size: 40px; margin: 10px 0 6px; padding: 0;}
+.pm-hero p {color: #5A6170; font-size: 17px; max-width: 34ch; margin: 0 auto;}
+.pm-q {font-size: 30px; font-weight: 750; line-height: 1.2; margin: 18px 0 6px;}
+.pm-sub {color: #5A6170; font-size: 16px; margin: 0 0 22px;}
+.pm-steps {height: 5px; border-radius: 3px; background: #E3E6DE; overflow: hidden; margin-top: 4px;}
+.pm-steps div {height: 100%; background: #2B3A67; border-radius: 3px; transition: width .35s;}
+[class*="st-key-opt-"] button {width: 100%; min-height: 62px; justify-content: flex-start; text-align: left;
+    padding: 12px 18px; border-radius: 14px; border: 1.5px solid #D8DCD3; background: #fff;}
+[class*="st-key-opt-"] button:hover {border-color: #2B3A67;}
+[class*="st-key-opt-"] button div {justify-content: flex-start; text-align: left;}
+[class*="st-key-opt-"] button p {font-size: 16px; line-height: 1.35; text-align: left;}
+.st-key-bubbles {padding: 8px 0 18px; min-height: 300px;}
+@keyframes pm-float {0%, 100% {transform: translateY(0);} 50% {transform: translateY(-7px);}}
+[class*="st-key-bub-"] {animation: pm-float 6s ease-in-out infinite;}
+[class*="st-key-bub-"] button {border-radius: 50%; border: none; color: #fff; padding: 10px; font-weight: 650;
+    transition: transform .25s ease, opacity .25s ease, box-shadow .25s ease; white-space: normal;}
+[class*="st-key-bub-"] button div, [class*="st-key-bub-"] button p {white-space: normal; overflow: visible;
+    text-overflow: clip; max-width: 100%;}
+[class*="st-key-bub-"] button p {font-size: 15px; line-height: 1.15; font-weight: 650; text-align: center;}
+[class*="st-key-bub-"] button:hover {filter: brightness(1.07); color: #fff;}
+[class*="st-key-bub-"] button:focus:not(:active) {color: #fff;}
+@media (max-width: 640px) {[class*="st-key-bub-"] {zoom: .72;}}
+.st-key-bub-add button {background: transparent !important; color: #2B3A67 !important; border: 2px dashed #9AA1AE !important;}
+"""]
+    keys = [a for a in AREAS] + [c["id"] for c in o["custom"]]
+    chosen = set(ob_chosen())
+    for i, k in enumerate(keys + ["add"]):
+        size = BUBBLE_SIZES[i % len(BUBBLE_SIZES)]
+        rules.append(f".st-key-bub-{k} {{animation-delay: -{(i * 1.7) % 6:.1f}s;}}")
+        rules.append(f".st-key-bub-{k} button {{width:{size}px; height:{size}px;}}")
+        if k == "add":
+            continue
+        on = k in chosen
+        rules.append(f".st-key-bub-{k} button, .st-key-bub-{k} button:hover, .st-key-bub-{k} button:focus "
+                     f"{{background:{ob_info(k)['color']} !important; "
+                     f"transform: scale({1.14 if on else 0.9}); opacity:{1 if on else 0.74}; "
+                     f"box-shadow:{'0 10px 26px rgba(23,28,38,.22)' if on else 'none'};}}")
+    st.markdown("<style>" + "\n".join(rules) + "</style>", unsafe_allow_html=True)
+
+
+def ob_header(back=None, progress=None):
+    """Back link and progress bar at the top of each question screen."""
+    c1, c2 = st.columns([1, 3], vertical_alignment="center")
+    if back and c1.button("← Back", key="ob-back", type="tertiary"):
+        back()
+    if progress is not None:
+        c2.markdown(f"<div class='pm-steps'><div style='width:{max(4, round(progress * 100))}%'></div></div>",
+                    unsafe_allow_html=True)
+
+
+def ob_question(q, sub=""):
+    st.markdown(f"<div class='pm-q'>{esc(q)}</div>" + (f"<div class='pm-sub'>{esc(sub)}</div>" if sub else ""),
+                unsafe_allow_html=True)
+
+
+def ob_progress(step):
+    o = ob()
+    i = OB_MAIN.index(step)
+    if step == "level" and ob_chosen():
+        return (i + o["li"] / len(ob_chosen())) / len(OB_MAIN)
+    return i / len(OB_MAIN)
+
+
+def ob_first_step():
+    return "areas" if signed_in() else "name"
+
+
+def ob_after_intensity():
+    ob_go("ready" if LIVE else "key")
+
+
+def start_demo():
+    ss.learner = S.demo_learner()
+    ss.timers = {}
+    ss.onboarding = False
+    ss.pop("ob", None)
+    st.rerun()
+
+
+def ob_start():
+    st.markdown("<div class='pm-hero'><div class='pm-logo'>⬢</div><h1>Polymath</h1>"
+                "<p>Grow in the skills that matter to you, with an AI coach for each one.</p></div>",
+                unsafe_allow_html=True)
+    if AUTH and not signed_in():
+        if st.button("Continue with Google", key="ob-google", type="primary", width="stretch"):
+            st.login(AUTH_PROVIDER) if AUTH_PROVIDER else st.login()
+        st.caption("Sign in to keep your progress and your AI key on any device.")
+        if st.button("Try the demo", key="ob-demo", width="stretch"):
+            start_demo()
+        if st.button("Continue without an account", key="ob-guest", type="tertiary", width="stretch"):
+            ob_go("name")
+        st.caption("Without an account, your progress stays in this tab until you close it.")
+    else:
+        if st.button("Get started", key="ob-begin", type="primary", width="stretch"):
+            ob_go(ob_first_step())
+        if st.button("Try the demo", key="ob-demo", width="stretch"):
+            start_demo()
+        st.caption("The demo is a learner with 30 days of example progress. No setup or key needed.")
+    if ss.get("ob_from") == "button" and not L.get("demo"):
+        if st.button(f"Back to {L['name']}", key="ob-return", type="tertiary", width="stretch"):
+            ss.onboarding = False
+            ss.pop("ob", None)
+            st.rerun()
+
+
+def ob_name():
+    ob_header(back=lambda: ob_go("start"))
+    ob_question("What should we call you?")
+    name = st.text_input("Your name", max_chars=40, key="ob-name", label_visibility="collapsed",
+                         placeholder="Your first name", value=ob()["name"] or None)
+    if st.button("Continue", key="ob-next", type="primary", width="stretch"):
+        if not (name or "").strip():
+            st.warning("Enter a name.")
+        else:
+            ob_go("areas", name=name.strip())
+
+
+def ob_areas():
+    o = ob()
+    ob_header(back=(lambda: ob_go("start" if signed_in() else "name")), progress=ob_progress("areas"))
+    who = auth.user()["name"].split()[0] if signed_in() and auth.user()["name"] else o["name"]
+    ob_question(f"What do you want to get better at{', ' + who if who else ''}?",
+                f"Tap at least {MIN_AREAS}. Each one gets its own AI coach.")
+    with st.container(horizontal=True, horizontal_alignment="center", vertical_alignment="center", gap="medium",
+                      key="bubbles"):
+        for a in AREAS:
+            on = a in o["core"]
+            if st.button(("✓ " if on else "") + AREA[a]["name"], key=f"bub-{a}"):
+                o["core"] = [x for x in o["core"] if x != a] if on else o["core"] + [a]
+                st.rerun()
+        for c in o["custom"]:
+            if st.button(("✓ " if c["on"] else "") + c["name"], key=f"bub-{c['id']}"):
+                c["on"] = not c["on"]
+                st.rerun()
+        if len(o["custom"]) < MAX_CUSTOM and st.button("＋ Your own", key="bub-add"):
+            ob_go("own_name", draft={})
+    n = len(ob_chosen())
+    core_n = len(o["core"])
+    if n and core_n < MIN_CORE:
+        st.caption(f"Your role-model type comes from the six built-in areas, so it needs {MIN_CORE} of them. "
+                   "You can add more later.")
+    if st.button(f"Continue · {n} selected" if n else "Continue", key="ob-next", type="primary", width="stretch",
+                 disabled=n < MIN_AREAS):
+        ob_go("level", li=0)
+
+
+def ob_own_name():
+    o = ob()
+    ob_header(back=lambda: ob_go("areas"))
+    ob_question("What do you want to add?", "A language, an instrument, a sport, public speaking: anything you practise.")
+    name = st.text_input("Area name", max_chars=28, key="ob-own-name", label_visibility="collapsed",
+                         placeholder="e.g. Japanese", value=o["draft"].get("name") or None)
+    if st.button("Continue", key="ob-next", type="primary", width="stretch"):
+        nm = clean_name(name or "")
+        if not nm:
+            st.warning("Give it a name.")
+        elif name_taken({"custom_areas": {}}, nm, [c["name"] for c in o["custom"]]):
+            st.warning(f"There's already an area called {nm}.")
+        else:
+            ob_go("own_goal", draft={**o["draft"], "name": nm})
+
+
+def ob_own_goal():
+    o = ob()
+    nm = o["draft"]["name"]
+    ob_header(back=lambda: ob_go("own_name"))
+    ob_question(f"What about {nm} do you want to get better at?", f"Your {nm} coach writes every task around this.")
+    focus = st.text_input("Goal", max_chars=160, key="ob-own-goal", label_visibility="collapsed",
+                          placeholder="e.g. holding a business meeting in Japanese", value=o["draft"].get("focus") or None)
+    c1, c2 = st.columns(2)
+    if c1.button("Skip", key="ob-skip", width="stretch"):
+        ob_go("own_format", draft={**o["draft"], "focus": ""})
+    if c2.button("Continue", key="ob-next", type="primary", width="stretch"):
+        ob_go("own_format", draft={**o["draft"], "focus": (focus or "").strip()})
+
+
+def ob_own_format():
+    o = ob()
+    nm = o["draft"]["name"]
+    ob_header(back=lambda: ob_go("own_goal"))
+    ob_question(f"How do you want to practise {nm}?", "You can't change this later, but you can add the area again.")
+    for k, v in CUSTOM_KINDS.items():
+        if st.button(f"**{v['label']}** — {v['desc']}", key=f"opt-fmt-{k}", width="stretch"):
+            used = {c["color"] for c in o["custom"]}
+            color = next((c for c in CUSTOM_COLORS if c not in used), CUSTOM_COLORS[0])
+            ids = {c["id"] for c in o["custom"]}
+            cid = next(f"own{i}" for i in range(MAX_CUSTOM + 1) if f"own{i}" not in ids)
+            o["custom"].append({"id": cid, "name": nm, "focus": o["draft"].get("focus", ""), "kind": k,
+                                "color": color, "on": True})
+            ob_go("areas", draft={})
+
+
+def ob_level():
+    o = ob()
+    chosen = ob_chosen()
+    o["li"] = min(o["li"], len(chosen) - 1)
+    k = chosen[o["li"]]
+    d = ob_info(k)
+
+    def back():
+        if o["li"] == 0:
+            ob_go("areas")
+        o["li"] -= 1
+        st.rerun()
+
+    ob_header(back=back, progress=ob_progress("level"))
+    st.markdown(f"<div class='pm-agent' style='--c:{d['color']};margin-top:18px'>{o['li'] + 1} of {len(chosen)} · "
+                f"{esc(d['agent'])}</div>", unsafe_allow_html=True)
+    ob_question(f"How would you rate your {d['name']} today?", "Your coach pitches your first tasks at this level.")
+    current = o["levels"].get(k)
+    for i, (label, v) in enumerate(LEVELS):
+        if st.button(("✓ " if current == v else "") + f"**{label}**", key=f"opt-lvl-{i}", width="stretch"):
+            o["levels"][k] = v
+            if o["li"] + 1 < len(chosen):
+                o["li"] += 1
+                st.rerun()
+            ob_go("intensity")
+
+
+def ob_intensity():
+    o = ob()
+
+    def back():
+        o["li"] = len(ob_chosen()) - 1
+        ob_go("level")
+
+    ob_header(back=back, progress=ob_progress("intensity"))
+    ob_question("How much time can you give each day?", "Change it any time in Setup.")
+    for k, v in INTENSITY.items():
+        mark = "✓ " if o["intensity"] == k else ""
+        blurb = {"light": "easier tasks at a gentle pace", "standard": "tasks a little above your level",
+                 "intense": "stretch tasks well above your level"}.get(k, v["desc"])
+        if st.button(f"{mark}**{v['label']}** · about {v['minutes']} min a day — {blurb}", key=f"opt-int-{k}",
+                     width="stretch"):
+            o["intensity"] = k
+            ob_after_intensity()
+
+
+def ob_key():
+    ob_header(back=lambda: ob_go("intensity"), progress=ob_progress("key"))
+    ob_question("Connect your AI coach",
+                "Your coaches use an AI model to write and grade your tasks. Paste an API key from Anthropic, "
+                "OpenRouter or OpenAI; usage is billed to your own account.")
+    key = st.text_input("API key", type="password", key="ob-key", label_visibility="collapsed",
+                        placeholder="sk-ant-…, sk-or-… or sk-…")
+    remember = st.checkbox("Remember it on my account, encrypted", value=True, key="ob-remember") if can_save_key() \
+        else False
+    if st.button("Connect", key="ob-next", type="primary", width="stretch"):
+        key = (key or "").strip()
+        if not key:
+            st.warning("Paste a key, or skip for now.")
+            return
+        provider = detect_provider(key)
+        rec = {"provider": provider, "key": key, "model": PROVIDERS[provider]["model"] if provider != "anthropic" else None,
+               "base_url": None}
+        try:
+            with st.spinner("Checking the key…"):
+                make_llm(provider, key, rec["model"], None).check()
+        except LLMError as e:
+            st.error(str(e))
+            return
+        except Exception:
+            st.error("Couldn't reach the provider with that key. Check it and try again.")
+            return
+        if remember:
+            try:
+                store.save_key(account_id(), vault.seal(account_id(), rec))
+                ss._saved_key = rec
+            except Exception:
+                st.warning("Couldn't save the key to your account; it will work for this visit.")
+                ss._ob_key = rec
+        else:
+            ss._ob_key = rec
+        ob_go("ready")
+    if st.button("Skip for now", key="ob-skip", type="tertiary", width="stretch"):
+        ob_go("ready")
+    st.caption("Without a key you get sample tasks and offline estimates. You can add one any time in the sidebar. "
+               "Other OpenAI-compatible providers can be set up there too.")
+
+
+def ob_ready():
+    o = ob()
+    name = (auth.user()["name"] if signed_in() else o["name"]) or "there"
+    ob_header(back=lambda: ob_go("key" if not LIVE else "intensity"), progress=ob_progress("ready"))
+    ob_question(f"You're all set, {name.split()[0]}.", "Meet your coaches.")
+    for k in ob_chosen():
+        d = ob_info(k)
+        level = LEVEL_NAME.get(o["levels"].get(k), "Comfortable")
+        st.markdown(f"<div class='pm-head' style='--c:{d['color']};margin-bottom:10px'><div>"
+                    f"<div class='pm-agent'>{esc(d['agent'])}</div><div class='pm-area'>{esc(d['name'])}</div>"
+                    f"<div style='color:{MUTED};font-size:14px'>{esc(d['method'])} · starting at {level.lower()}"
+                    + (f" · {esc(d['focus'])}" if d.get("focus") else "") + "</div></div></div>",
+                    unsafe_allow_html=True)
+    inten = INTENSITY[o["intensity"] or "standard"]
+    st.markdown(f"**{inten['label']}**, about {inten['minutes']} minutes a day · "
+                + (f"AI: {PROVIDERS[llm.provider]['label']}" if LIVE else "Sample tasks until you add an AI key"))
+    if ss.get("ob_from") == "button" and signed_in() and not L.get("demo"):
+        st.caption("Starting again replaces the progress saved to your account.")
+    if st.button("Start today's training", key="ob-next", type="primary", width="stretch"):
+        core = [a for a in AREAS if a in o["core"]]
+        ratings = {a: o["levels"].get(a, 50) for a in core}
+        custom = [{"name": c["name"], "focus": c.get("focus", ""), "kind": c["kind"],
+                   "rating": o["levels"].get(c["id"], 50)} for c in o["custom"] if c["on"]]
+        learner = S.new_learner(name if name != "there" else "Learner", core, o["intensity"] or "standard",
+                                ratings, custom)
+        prime_plans(learner, list(learner["custom_areas"]))
+        ss.learner = learner
         ss.timers = {}
         ss.onboarding = False
+        ss.pop("ob", None)
+        persist()
+        flash(f"Welcome, {name.split()[0]}. Here's today's training.", "ok")
         st.rerun()
-    if ss.get("ob_from") == "button" and not L.get("demo") and b2.button(f"Back to {L['name']}", width="stretch"):
-        ss.onboarding = False
-        st.rerun()
 
-    st.markdown("#### 1. Pick from the six core areas")
-    st.caption("Core areas come with tuned agents and graders, and they decide your role-model type.")
-    cols = st.columns(3)
-    for i, a in enumerate(AREAS):
-        d = AREA[a]
-        with cols[i % 3], st.container(border=True):
-            st.checkbox(d["name"], key=f"ob-core-{a}")
-            st.caption(f"{d['agent']} · {d['method']}")
-    core = [a for a in AREAS if ss.get(f"ob-core-{a}")]
 
-    st.markdown("#### 2. Add your own areas (optional)")
-    st.caption(f"Anything you want to train: a language, an instrument, a sport, public speaking. Up to {MAX_CUSTOM}. "
-               "Its coach writes tasks for exactly what you name, in the format you choose.")
-    for i, c in enumerate(drafts):
-        r1, r2 = st.columns([5, 1])
-        r1.markdown(f"**{esc(c['name'])}** · {CUSTOM_KINDS[c['kind']]['label']}"
-                    + (f" · {esc(c['focus'])}" if c.get("focus") else ""))
-        if r2.button("Remove", key=f"ob-rm-{i}", width="stretch"):
-            drafts.pop(i)
-            st.rerun()
-    if len(drafts) < MAX_CUSTOM:
-        new = add_area_form("ob_add", taken_extra=[c["name"] for c in drafts])
-        if new:
-            drafts.append(new)
-            st.rerun()
+OB_SCREENS = {"start": ob_start, "name": ob_name, "areas": ob_areas, "own_name": ob_own_name,
+              "own_goal": ob_own_goal, "own_format": ob_own_format, "level": ob_level,
+              "intensity": ob_intensity, "key": ob_key, "ready": ob_ready}
 
-    st.markdown("#### 3. Rate yourself and start")
-    chosen = [(f"ob-rate-{a}", AREA[a]["name"]) for a in core] + [(f"ob-rate-c-{c['name']}", c["name"]) for c in drafts]
-    n1, n2 = st.columns([1, 1.4])
-    if "ob-name" not in ss:
-        ss["ob-name"] = auth.user()["name"] if signed_in() else ""
-    name = n1.text_input("Your name", max_chars=40, key="ob-name")
-    inten = n2.radio("Intensity", list(INTENSITY), index=1, horizontal=True, key="ob-inten",
-                     format_func=lambda k: f"{INTENSITY[k]['label']} · {INTENSITY[k]['minutes']} min")
-    if chosen:
-        st.caption("Set your Day 1 scores: 0 novice, 50 competent, 100 expert. Graded work moves them from there.")
-        sc = st.columns(2)
-        for i, (k, label) in enumerate(chosen):
-            sc[i % 2].slider(label, 0, 100, 50, key=k)
-    else:
-        st.caption("Pick or add areas above and they'll appear here to rate.")
-    if chosen and len(core) < MIN_CORE:
-        st.info(f"Your role-model type is worked out from the six core areas, so it needs at least {MIN_CORE} of "
-                f"them (you have {len(core)}). You can start without one and add core areas later.", icon="ℹ️")
 
-    if st.button("Start training", type="primary"):
-        if not name.strip():
-            st.error("Enter your name.")
-        elif len(chosen) < MIN_AREAS:
-            st.error(f"Choose at least {MIN_AREAS} areas so your profile has a shape.")
-        else:
-            ratings = {a: ss[f"ob-rate-{a}"] for a in core}
-            custom = [{**c, "rating": ss[f"ob-rate-c-{c['name']}"]} for c in drafts]
-            learner = S.new_learner(name.strip(), core, inten, ratings, custom)
-            prime_plans(learner, list(learner["custom_areas"]))
-            ss.learner = learner
-            ss.timers = {}
-            ss.onboarding = False
-            for k in [k for k in ss if isinstance(k, str) and k.startswith("ob-")] + ["ob_custom"]:
-                ss.pop(k, None)
-            persist()
-            st.rerun()
+def onboarding():
+    o = ob()
+    if o["step"] == "start" and signed_in() and ss.get("ob_from") != "button":
+        o["step"] = "areas"  # signed in with no saved progress: go straight to choosing areas
+    if o["step"] in ("level", "intensity", "key", "ready") and len(ob_chosen()) < MIN_AREAS:
+        o["step"] = "areas"
+    ob_css()
+    OB_SCREENS[o["step"]]()
 
 
 if ss.get("onboarding"):
