@@ -37,10 +37,11 @@ _drop_changed_modules()
 
 from polymath import agents, auth, store, vault  # noqa: E402
 from polymath import state as S  # noqa: E402
-from polymath.areas import (AREA, AREAS, CUSTOM_COLORS, CUSTOM_KINDS, DEFAULT_WEIGHT, MAX_OWN_TOPICS, TOPICS,
+from polymath.areas import (AREA, AREAS, COMPARE_AREAS, CUSTOM_COLORS, CUSTOM_KINDS, DEFAULT_WEIGHT, MAX_OWN_TOPICS, TOPICS,
                             next_weight, INTENSITY, MAX_CUSTOM, MIN_AREAS, MIN_CORE, all_keys, area_map,
                             clean_name, core_of, name_taken, ordered)
 from polymath.content import SAMPLE_COUNCIL, SAMPLE_PUZZLES
+from polymath.featured import FEATURED_NAMES, featured_people, slug  # noqa: E402
 from polymath.llm import PROVIDERS, LLMError, MODEL_FAST, MODEL_MAIN, detect_provider, from_env, make_llm
 from polymath.role_models import (FAMILIES, FIGURES, TYPE, TYPES, POLYMATH_SPREAD, builtin_people, code_for, compare,
                                   describe, figure_matches, person_type, rated_areas)
@@ -1403,9 +1404,67 @@ with tab_progress:
 
 # ------------------------------------------------------------------ Compare
 
+FEATURED = featured_people()
+
+
 def people_index():
-    people = list(L.get("people", [])) + builtin_people()
-    return {p["id"]: p for p in people}
+    """Everyone the learner can compare with: pinned first, then the ten pre-researched people, the people the
+    learner researched, and the built-in role models. A pre-researched person replaces the learner's own
+    research of the same name."""
+    own = [p for p in L.get("people", []) if p["name"].lower() not in FEATURED_NAMES]
+    people = {p["id"]: p for p in FEATURED + own + builtin_people()}
+    pins = [pid for pid in L.get("pinned", []) if pid in people]
+    return {pid: people[pid] for pid in pins + [pid for pid in people if pid not in pins]}
+
+
+def resolve_person_id(pid, idx):
+    """Map an id from an older save (e.g. the learner's own research of Morris Chang) to the current one."""
+    if pid in idx or not pid:
+        return pid
+    alt = "f-" + pid.split("-", 1)[-1]
+    return alt if alt in idx else None
+
+
+def toggle_pin(pid):
+    pins = L.setdefault("pinned", [])
+    if pid in pins:
+        pins.remove(pid)
+    else:
+        pins.append(pid)
+    persist()
+
+
+def person_label(p):
+    if p.get("featured"):
+        return "pre-researched"
+    return "researched by AI" if p.get("custom") else "built-in role model"
+
+
+def people_cards(idx):
+    """Pinned people first, then the rest of the ten pre-researched people, as cards that jump to a person."""
+    pins = [pid for pid in L.get("pinned", []) if pid in idx]
+    rest = [p["id"] for p in FEATURED if p["id"] not in pins]
+    st.markdown("#### Famous people, ready to compare")
+    st.caption("These ten are researched ahead of time, so comparing costs nothing. Tap a name to compare. "
+               "Pin anyone to keep them at the top of this list and of the menu above.")
+    order = pins + rest
+    for r in range(0, len(order), 5):
+        cols = st.columns(5, gap="small")
+        for col, pid in zip(cols, order[r:r + 5]):
+            p = idx[pid]
+            t = person_type(p)
+            pinned = pid in pins
+            with col.container(border=True, key=f"pc-{pid}"):
+                if st.button(p["name"], key=f"go-{pid}", width="stretch",
+                             type="primary" if pid == L["compare_with"] else "secondary"):
+                    L["compare_with"] = pid
+                    persist()
+                    st.rerun()
+                st.caption((f"{code_for(t['id'])} · " if t else "") + p["years"])
+                if st.button("Unpin" if pinned else "Pin", key=f"pin-{pid}", icon=":material/push_pin:",
+                             type="tertiary"):
+                    toggle_pin(pid)
+                    st.rerun()
 
 
 def research_new(name):
@@ -1419,6 +1478,11 @@ def research_new(name):
         except Exception as e:
             llm_error(e)
             return
+    if p["name"].lower() in FEATURED_NAMES:
+        L["compare_with"] = "f-" + slug(p["name"])
+        persist()
+        flash(f"{p['name']} is already in the pre-researched list.", "ok")
+        st.rerun()
     L["people"] = [x for x in L.get("people", []) if x["id"] != p["id"]][-11:] + [p]
     L["compare_with"] = p["id"]
     persist()
@@ -1427,11 +1491,12 @@ def research_new(name):
 
 
 with tab_compare:
-    st.caption("Pick anyone to compare your skill profile with. The 35 built-in role models are ready to use and "
-               "cover the six core areas. To add someone new, the research agent rates them on the six core areas "
-               "and on any areas you added.")
+    st.caption("Pick anyone to compare your skill profile with: ten famous people researched ahead of time, "
+               f"{len(FIGURES)} built-in role models, or anyone you add. Comparisons use five areas. Fitness is left "
+               "out, because public figures rarely have documented fitness records.")
     idx = people_index()
     you = S.today(L)["s"]
+    L["compare_with"] = resolve_person_id(L.get("compare_with"), idx)
     if L.get("compare_with") not in idx:
         if HAS_TYPE:
             best = figure_matches(you, CORE_SEL)[0]["name"]
@@ -1444,7 +1509,8 @@ with tab_compare:
     with s1:
         pick = st.selectbox(
             "Compare with", ids, index=ids.index(L["compare_with"]),
-            format_func=lambda pid: f"{idx[pid]['name']} · " + ("researched by AI" if idx[pid].get("custom") else "built-in role model"))
+            format_func=lambda pid: ("📌 " if pid in L.get("pinned", []) else "") + f"{idx[pid]['name']} · "
+            + person_label(idx[pid]))
         if pick != L["compare_with"]:
             L["compare_with"] = pick
             persist()
@@ -1463,7 +1529,8 @@ with tab_compare:
                               if llm.can_search else "Your provider has no web search here, so ratings come from "
                               "the model's own knowledge, without sources."))
             if go_btn and new_name.strip():
-                existing = next((p for p in L.get("people", []) if p["name"].lower() == new_name.strip().lower()), None)
+                existing = next((p for p in idx.values() if p["name"].lower() == new_name.strip().lower()
+                                 and (p.get("custom") or p.get("featured"))), None)
                 if existing:
                     L["compare_with"] = existing["id"]
                     persist()
@@ -1472,13 +1539,13 @@ with tab_compare:
 
     P = idx[L["compare_with"]]
     cmp_ = compare(you, P, CORE_SEL)
+    builtin = P["id"].startswith("b-")
     ptype = person_type(P)
 
     if not cmp_["enough"]:
-        st.warning(f"{P['name']} has ratings for fewer than three of the areas you train, so there's no shape to "
-                   "compare. " + ("Built-in role models only cover the six core areas: add core areas in Setup, or "
-                                  "add a person so the research agent rates your own areas too."
-                                  if not P.get("custom") else "Add areas in Setup or pick someone else."))
+        st.warning(f"{P['name']} has ratings for fewer than three areas, so there's no shape to compare. "
+                   "Pick someone else.")
+        people_cards(idx)
     else:
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Shape match", f"{cmp_['shape_pct']}%", help="Pearson correlation of the two profiles, as 0–100%. Compares shape, not level.")
@@ -1492,13 +1559,14 @@ with tab_compare:
         with c1:
             st.plotly_chart(radar(cmp_["areas"], [
                 {"name": P["name"], "v": {a: P["v"][a] for a in cmp_["areas"]}, "color": "#B26A12", "w": 2.2,
-                 "dash": "dot" if not P.get("custom") else None},
+                 "dash": "dot" if builtin else None},
                 {"name": f"You (Day {S.day(L)})", "v": you, "color": ACCENT, "fill": "toself",
                  "fillcolor": "rgba(43,58,103,0.16)", "w": 2.4, "dots": True},
             ], height=440), width="stretch")
         with c2:
             fam_c = FAMILIES[ptype["family"]]["color"] if ptype else MUTED
-            badge = ("Hand-set archetype" if not P.get("custom")
+            badge = ("Hand-set archetype" if builtin
+                     else "Pre-researched profile · AI estimate from public sources" if P.get("featured")
                      else f"AI estimate from {P.get('method', 'web search')} · {P['confidence']} confidence · "
                           f"researched on Day {P.get('researched_day') or '?'}")
             st.markdown(f"<div class='pm-type' style='--c:{fam_c}'><div class='pm-label'>{esc(badge)}</div>"
@@ -1514,6 +1582,11 @@ with tab_compare:
                 summary += f" You're already ahead in {', '.join(ahead)}."
             st.write("")
             st.markdown(summary)
+            pinned = P["id"] in L.get("pinned", [])
+            if st.button(f"Unpin {P['name']}" if pinned else f"Pin {P['name']}", key="pin-current",
+                         icon=":material/push_pin:", width="stretch"):
+                toggle_pin(P["id"])
+                st.rerun()
             big = cmp_["biggest"]
             if cmp_["gaps"][big] > 0 and big in L["selected"]:
                 if st.button(f"Ask the {A[big]['agent']} to close the {A[big]['short']} gap", width="stretch",
@@ -1527,14 +1600,18 @@ with tab_compare:
                     flash(f"The {A[big]['agent']} will apply this in its next plan.", "ok")
                     st.rerun()
 
+        st.write("")
+        people_cards(idx)
+        st.write("")
+        st.markdown(f"#### You and {esc(P['name'])}, area by area")
         rows = []
-        for a in AREAS:
+        for a in COMPARE_AREAS:
             them = P["v"].get(a)
             mine = a in L["selected"]
             row = {"Area": A[a]["name"], P["name"]: "–" if them is None else str(them),
                    "You": f"{you[a]:.1f}" if mine else "not trained",
                    "Gap": f"{them - you[a]:+.1f}" if (them is not None and mine) else "–"}
-            if P.get("custom"):
+            if not builtin:
                 row["Evidence"] = (agents.strip_links(P["evidence"].get(a))[0] or ("No public evidence to rate" if them is None else "–")
                                    if a in P["v"] else "Not rated: you added this area after the research")
             rows.append(row)
@@ -1542,7 +1619,7 @@ with tab_compare:
                      column_config={"Gap": st.column_config.TextColumn(help="Their score minus yours"),
                                     "Evidence": st.column_config.TextColumn(width="large")})
         if P.get("sources") or "http" in P["known_for"] + " ".join(P["evidence"].values()):
-            st.markdown("**Sources the research agent used**")
+            st.markdown("**Sources**" if P.get("featured") else "**Sources the research agent used**")
             seen_ = set()
             links_ = list(P["sources"]) + [x for t in [P["known_for"], *P["evidence"].values()]
                                             for x in agents.strip_links(t)[1]]  # older records kept links inline
@@ -1554,17 +1631,18 @@ with tab_compare:
                 title_ = src_.get("title") or re.sub(r"^https?://(www\.)?", "", url_).split("/")[0]
                 st.markdown(f"- [{esc(title_)}]({url_})")
     if P.get("custom"):
-        missing = [A[a]["name"] for a in L["selected"] if A[a].get("custom") and a not in P["v"]]
-        if missing and LIVE and st.button(f"Research {P['name']} again to rate {', '.join(missing)}"):
+        if LIVE and st.button(f"Research {P['name']} again", help="Rates them again with the current scoring rules."):
             research_new(P["name"])
         if st.button(f"Remove {P['name']} from your list"):
             L["people"] = [x for x in L["people"] if x["id"] != P["id"]]
+            L["pinned"] = [x for x in L.get("pinned", []) if x != P["id"]]
             L["compare_with"] = None
             persist()
             st.rerun()
-    st.caption("Ratings of real people are AI estimates from public sources on a 0–100 scale, where 50 is a competent "
-               "professional and 90+ is among the best of their era. They can be wrong; check the sources. "
-               "Built-in role models use hand-set archetype profiles.")
+    st.caption("Ratings of real people are AI estimates from public sources on a 0–100 scale. Each area is scored "
+               "against the best people in history in that area: 95+ is among the best ever, 50 is a competent "
+               "professional. They can be wrong; check the sources. Built-in role models use hand-set archetype "
+               "profiles.")
 
 
 # ------------------------------------------------------------------ Your type

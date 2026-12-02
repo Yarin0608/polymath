@@ -33,7 +33,7 @@ def _base(name, selected, intensity):
         "plans": {a: copy.deepcopy(SAMPLE_PLANS[a]) for a in AREAS},
         "plan_history": {a: [] for a in AREAS},
         "done": {}, "adjustments": {}, "council": None, "puzzle": None, "chats": {},
-        "people": [], "compare_with": None, "custom_areas": {}, "rated": list(selected),
+        "people": [], "compare_with": None, "pinned": [], "custom_areas": {}, "rated": list(selected),
         "topics": {a: {t: DEFAULT_WEIGHT for t in DEFAULT_TOPICS[a]} for a in AREAS},
         "own_topics": {a: [] for a in AREAS}, "topic_counts": {a: {} for a in AREAS},
         "topic_scores": {a: {} for a in AREAS},

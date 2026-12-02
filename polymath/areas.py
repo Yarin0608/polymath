@@ -4,6 +4,8 @@ import hashlib
 import re
 
 AREAS = ["comm", "soft", "phys", "lead", "fin", "crea"]
+# Areas used to compare with public figures. Fitness is left out: public figures rarely have documented fitness records.
+COMPARE_AREAS = [a for a in AREAS if a != "phys"]
 
 # Six fixed, broad areas. Internal keys stay the same as earlier versions so saved progress still loads.
 # kind decides the exercise type: quiz, writing (comm), idea round (crea), scenario (lead) or

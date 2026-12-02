@@ -17,7 +17,7 @@ CPSC 1710 (Yale, Fall 2026) final project.
 | **Two mini games** | A timed 2-minute idea round, and a daily matching puzzle. |
 | **Interactive coaching** | Every exercise returns feedback at once, and you can ask that area's coach follow-up questions. |
 | **Agent council** | Each specialist writes a two-sentence memo, then reads the other memos and replies to the one or two that matter most for its area. The orchestrator reads memos and replies, writes bridging notes and cross-area challenges, and issues **one curriculum adjustment per agent**. That agent's next plan must apply it, and the app shows the plan before and after. |
-| **Compare with anyone** | Pick one of 35 built-in role models, or type a public figure's name: the research agent uses Claude's web search to rate them 0–100 on each area, with one line of evidence per area and its sources. You see both profiles on one radar chart, the shape match, the gap per area, and a button that asks the right agent to work on your biggest gap. |
+| **Compare with anyone** | Tap one of ten famous people whose ratings are stored with the app (no API call), pick one of 35 built-in role models, or type a public figure's name: the research agent uses Claude's web search to rate them 0–100 on five areas, with one line of evidence per area and its sources. Fitness is left out because public figures rarely have documented fitness records. Each area is scored against the best people in history in that area, and the agent must rank the areas first and keep at least 25 points between the strongest and weakest, so profiles show a clear shape instead of "90 in everything". Pin anyone to keep them at the top. You see both profiles on one radar chart, the shape match, the gap per area, and a button that asks the right agent to work on your biggest gap. |
 | **Role-model types** | 16 types in four families, from your two strongest core areas, plus historical role models ranked by how closely their profile shape matches yours. The type needs at least three core areas; areas you add appear on your charts but don't change it. |
 | **Google sign-in (optional)** | With a Google OAuth client and a database configured, people sign in with Google their progress is saved to their account, and they can save their API key to it, encrypted. See [docs/LOGIN_SETUP.md](docs/LOGIN_SETUP.md). |
 | **Demo mode** | Without an API key, the app runs on a demo learner with 30 simulated days, sample tasks and offline grading estimates. |
@@ -30,7 +30,7 @@ Inspired by the format of personality-type sites, the types here are our own and
 - **Code** = the two areas, plus your 7-day trajectory: `COM·FIN-R` means Communication and Finance lead, and you are Rising (R), Steady (S) or slipping (D).
 - **Families**: Builders (software-led), Stewards (finance-led), Voices (communication or leadership with a people or creative strength), Pathfinders (physical drive or breadth).
 - **Role models**: 35 historical figures with hand-set profiles. A test checks that every role model's profile produces the type it is listed under.
-- **Shape match**: Pearson correlation between your scores and a role model's profile on your selected core areas, shown as 0–100%. It compares shape, not level.
+- **Shape match**: Pearson correlation between your scores and a role model's profile on the five compared areas, shown as 0–100%. It compares shape, not level.
 
 Role-model profiles are archetypes set by hand for this app, not measurements of real people.
 

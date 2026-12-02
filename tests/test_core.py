@@ -203,6 +203,48 @@ def test_research_prompt_restricts_to_public_figures():
     assert "public figures" in pr and "private" in pr and "minor" in pr
 
 
+def test_research_prompt_skips_fitness_and_asks_for_a_shape():
+    pr = agents.person_prompt("Someone")
+    assert "Fitness" not in pr and '"score":null' not in pr
+    assert "at least 25 points apart" in pr and "not against other famous people" in pr
+
+
+def test_flat_ratings_are_spread_out_without_changing_order():
+    j = {"name": "Flat", "ratings": {"Communication": 84, "Technology": 88, "People": 90, "Reasoning": 86,
+                                     "Creativity": 85, "Fitness": 70}}
+    p = agents.normalize_person(j)
+    v = p["v"]
+    assert p["stretched"] and v["phys"] is None
+    rated = [v[a] for a in ("comm", "soft", "lead", "fin", "crea")]
+    assert max(rated) - min(rated) >= 25
+    assert v["lead"] > v["soft"] > v["fin"] > v["crea"] > v["comm"]
+    wide = agents.normalize_person({"name": "Wide", "ratings": {"Communication": 95, "Technology": 40,
+                                                                "People": 70}})
+    assert not wide["stretched"] and wide["v"]["comm"] == 95
+
+
+def test_featured_people_have_distinct_shapes():
+    from polymath.featured import featured_people
+    from polymath.areas import COMPARE_AREAS
+    from polymath.scoring import pearson
+    F = {p["name"]: p for p in featured_people()}
+    assert len(F) == 10
+    for p in F.values():
+        vals = [p["v"][a] for a in COMPARE_AREAS]
+        assert p["v"]["phys"] is None and max(vals) - min(vals) >= 25 and len(set(vals)) == 5
+        assert person_type(p) and p["sources"] and all(p["evidence"][a] for a in COMPARE_AREAS)
+    chang, musk = F["Morris Chang"]["v"], F["Elon Musk"]["v"]
+    assert pearson([chang[a] for a in COMPARE_AREAS], [musk[a] for a in COMPARE_AREAS]) < 0.3
+    assert person_type(F["Morris Chang"])["id"] != person_type(F["Elon Musk"])["id"]
+
+
+def test_compare_never_uses_fitness():
+    you = {"comm": 60, "soft": 40, "phys": 90, "lead": 50, "fin": 70, "crea": 55}
+    person = {"v": {"comm": 90, "soft": 50, "phys": 99, "lead": 80, "fin": 95, "crea": 70}}
+    c = compare(you, person, ["comm", "soft", "phys", "lead", "fin", "crea"])
+    assert "phys" not in c["areas"] and len(c["areas"]) == 5
+
+
 
 # ---------- AI providers
 

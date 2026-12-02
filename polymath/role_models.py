@@ -10,7 +10,7 @@ measurements. Scores run 0-100 on the six areas: Communication, Technology,
 Fitness, People, Reasoning and Creativity.
 """
 
-from .areas import AREA, AREAS
+from .areas import AREA, AREAS, COMPARE_AREAS
 from .scoring import pearson, stdev, mean
 
 POLYMATH_SPREAD = 12  # max - min at or below this -> Polymath
@@ -325,7 +325,7 @@ def builtin_people():
 
 
 def rated_areas(person: dict) -> list:
-    return [a for a in AREAS if person["v"].get(a) is not None]
+    return [a for a in COMPARE_AREAS if person["v"].get(a) is not None]
 
 
 def person_type(person: dict):
@@ -340,7 +340,7 @@ def person_type(person: dict):
 
 def compare(user_scores: dict, person: dict, selected: list) -> dict:
     """How close a learner is to a person, on the areas both have: shape match and level gaps."""
-    areas = [a for a in selected if person["v"].get(a) is not None]
+    areas = [a for a in selected if a != "phys" and person["v"].get(a) is not None]
     out = {"areas": areas, "enough": len(areas) >= 3}
     if not out["enough"]:
         return out

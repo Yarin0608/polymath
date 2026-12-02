@@ -363,14 +363,17 @@ def normalize_puzzle(j):
 # ---------------------------------------------------------------- research a person to compare with
 
 PERSON_AREAS = {"comm": "Communication (writing, speaking, explaining)",
-                "soft": "Technology (technical and engineering fluency of their era)",
-                "phys": "Fitness (documented athletic or physically demanding feats)",
+                "soft": "Technology (hands-on technical and engineering work they personally did)",
                 "lead": "People (leadership, teamwork, persuasion)",
-                "fin": "Reasoning (logic, numbers, decisions, money)", "crea": "Creativity"}
+                "fin": "Reasoning (logic, numbers, decisions, money)",
+                "crea": "Creativity (original ideas and work)"}
+MIN_SPREAD = 25   # points between a person's strongest and weakest rated area
 
 
 def person_prompt(name: str, can_search: bool = True, custom: dict | None = None) -> str:
-    """custom: the learner's own areas, rated alongside the six core areas."""
+    """custom: the learner's own areas from an earlier version, rated alongside the core areas.
+
+    Fitness is not rated: public figures rarely have documented fitness records."""
     custom = custom or {}
     areas = "\n".join([f"- {v}" for v in PERSON_AREAS.values()] +
                       [f"- {c['name']}" + (f" ({c['focus']})" if c.get("focus") else "") for c in custom.values()])
@@ -388,16 +391,46 @@ def person_prompt(name: str, can_search: bool = True, custom: dict | None = None
         'return {"error": "one short sentence explaining why"}.\n'
         "- If the name could mean several people, rate the most widely known one and say who in known_for.\n"
         "- Use nothing about health, family, private life or other personal matters.\n"
-        "- Rate on one scale for everyone, 0-100: 50 = a competent professional in that area, 75 = recognised as "
-        "strong, 90+ = among the best of their era. Use null when public evidence is too thin to rate.\n"
+        "How to score. The scores must show this person's shape, not how famous they are:\n"
+        "- Score each area against the best people in history in that area, not against other famous people. "
+        "Being world-famous or rich does not make someone strong in every area.\n"
+        "- Scale, 0-100: 95+ = among the best ever in that area; 80 = clearly outstanding; 65 = strong; "
+        "50 = a competent professional; 35 = little documented skill. Reference points: Communication 95+ = "
+        "Lincoln, Churchill; Technology 95+ = von Neumann, Linus Torvalds; People 95+ = Mandela, Eisenhower; "
+        "Reasoning 95+ = Warren Buffett, Kahneman; Creativity 95+ = Leonardo da Vinci, Picasso.\n"
+        "- Rate what the person did themselves. A founder or executive is not strong in Technology unless they did "
+        "technical work, and is not strong in Creativity just because their company made new products.\n"
+        "- First rank the areas from this person's strongest to weakest using the evidence, then score them in "
+        f"that order. Strongest and weakest must be at least {MIN_SPREAD} points apart, no two areas may have the "
+        "same score, and at most two areas may be 85 or above.\n"
+        "- Use null only when there is no public evidence at all for an area.\n"
         f"Areas:\n{areas}\n"
         "Reply with only this JSON object:\n"
         '{"name":"name as commonly known","years":"birth year–death year, or birth year– if living",'
         '"known_for":"one sentence","ratings":{"Communication":{"score":0,"evidence":"one sentence of evidence"},'
-        '"Technology":{"score":0,"evidence":"..."},"Fitness":{"score":null,"evidence":"..."},'
+        '"Technology":{"score":0,"evidence":"..."},'
         '"People":{"score":0,"evidence":"..."},"Reasoning":{"score":0,"evidence":"..."},'
         '"Creativity":{"score":0,"evidence":"..."}' + extra_json + '},"confidence":"low, medium or high"}'
     )
+
+
+def spread_out(v: dict, keys: list, min_spread: int = MIN_SPREAD) -> bool:
+    """Stretch flat ratings around their mean so the gap between strongest and weakest is at least min_spread.
+
+    The order of the areas never changes. Used when a model ignores the spread rule and rates everyone
+    80-90 everywhere, which hides the person's shape. Returns True when it changed anything."""
+    vals = [v[k] for k in keys if v.get(k) is not None]
+    if len(vals) < 3:
+        return False
+    lo, hi = min(vals), max(vals)
+    if hi - lo >= min_spread or hi == lo:
+        return False
+    m, f = mean(vals), min_spread / (hi - lo)
+    new = {k: m + (v[k] - m) * f for k in keys if v.get(k) is not None}
+    shift = min(0, 100 - max(new.values())) or max(0, -min(new.values()))  # stay inside 0-100
+    for k, x in new.items():
+        v[k] = max(0, min(100, int(round(x + shift))))
+    return True
 
 
 class PersonError(Exception):
@@ -462,6 +495,7 @@ def normalize_person(j, sources=None, day=None, custom=None):
     for a in list(AREA) + list(custom or {}):
         v.setdefault(a, None)
         evidence.setdefault(a, "")
+    v["phys"], evidence["phys"] = None, ""   # Fitness is not compared with public figures
     if sum(x is not None for x in v.values()) < 3:
         raise PersonError("There wasn't enough public evidence to rate at least three areas.")
     conf = (_s(j.get("confidence"), 10) or "medium").lower()
@@ -469,6 +503,7 @@ def normalize_person(j, sources=None, day=None, custom=None):
          "years": _s(j.get("years"), 30) or "", "known_for": _s(j.get("known_for"), 900) or "",
          "v": v, "evidence": evidence, "confidence": conf if conf in ("low", "medium", "high") else "medium",
          "sources": (sources or [])[:8], "researched_day": day, "custom": True}
+    p["stretched"] = spread_out(p["v"], list(PERSON_AREAS))
     found = []
     p["known_for"], links = strip_links(p["known_for"])
     p["known_for"] = p["known_for"][:300]

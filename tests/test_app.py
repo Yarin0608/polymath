@@ -62,13 +62,12 @@ class FakeLLM:
 
     def research(self, prompt, **k):
         self.calls.append(prompt)
-        return (json.dumps({"name": "Morris Chang", "years": "1931–", "known_for": "Founded TSMC.",
-                            "ratings": {"Communication": {"score": 70, "evidence": "Speaks often on industry strategy."},
-                                        "Technology": {"score": 80, "evidence": "Engineer by training."},
-                                        "Fitness": {"score": None, "evidence": "No public evidence."},
-                                        "People": {"score": 95, "evidence": "Built TSMC into the largest foundry."},
-                                        "Reasoning": {"score": 85, "evidence": "Pioneered the foundry business model."},
-                                        "Creativity": {"score": 80, "evidence": "Invented the pure-play foundry model."}},
+        return (json.dumps({"name": "Lisa Su", "years": "1969–", "known_for": "CEO of AMD.",
+                            "ratings": {"Communication": {"score": 70, "evidence": "Gives clear product keynotes."},
+                                        "Technology": {"score": 92, "evidence": "Semiconductor device engineer by training."},
+                                        "People": {"score": 88, "evidence": "Led AMD's turnaround."},
+                                        "Reasoning": {"score": 85, "evidence": "Focused AMD on high-performance chips."},
+                                        "Creativity": {"score": 62, "evidence": "Strategic more than inventive."}},
                             "confidence": "high"}),
                 [{"url": "https://example.com/a", "title": "Source A"}])
 
@@ -158,19 +157,71 @@ def test_compare_tab_research_and_gap_button(monkeypatch):
     at = run(new_app())
     sb = [s for s in at.selectbox if s.label == "Compare with"][0]
     assert "b-" in sb.value  # starts on the closest built-in role model
-    [t for t in at.text_input if t.label == "Public figure's name"][0].set_value("Morris Chang")
+    [t for t in at.text_input if t.label == "Public figure's name"][0].set_value("Lisa Su")
     [b for b in at.button if b.label == "Research and rate"][0].click()
     run(at)
     L = at.session_state["learner"]
-    assert L["people"][0]["name"] == "Morris Chang" and L["compare_with"] == "p-morris-chang"
+    assert L["people"][0]["name"] == "Lisa Su" and L["compare_with"] == "p-lisa-su"
     assert L["people"][0]["v"]["phys"] is None and L["people"][0]["sources"]
+    assert "Fitness" not in at.session_state["learner"]["people"][0]["evidence"].values()
     md = " ".join(m.value for m in at.markdown)
-    assert "Morris Chang" in md and "Source A" in md
+    assert "Lisa Su" in md and "Source A" in md
     gap_btn = [b for b in at.button if b.label.startswith("Ask the ")][0]
     gap_btn.click()
     run(at)
     adj = at.session_state["learner"]["adjustments"]
-    assert any("Morris Chang" in v["text"] for v in adj.values())
+    assert any("Lisa Su" in v["text"] for v in adj.values())
+
+
+def test_featured_people_cards_and_pins(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    fake = FakeLLM()
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: fake)
+    at = run(new_app())
+    # Ten pre-researched people, each a card that jumps to that person without any research call.
+    cards = [b for b in at.button if b.key and b.key.startswith("go-f-")]
+    assert len(cards) == 10
+    [b for b in at.button if b.key == "go-f-elon-musk"][0].click()
+    run(at)
+    assert at.session_state["learner"]["compare_with"] == "f-elon-musk" and not any("research agent" in c for c in fake.calls)
+    assert not any(r == "Fitness" for d in at.dataframe if "Gap" in d.value for r in d.value["Area"])
+    # Typing a pre-researched name jumps there too, without spending a research call.
+    [t for t in at.text_input if t.label == "Public figure's name"][0].set_value("morris chang")
+    [b for b in at.button if b.label == "Research and rate"][0].click()
+    run(at)
+    assert at.session_state["learner"]["compare_with"] == "f-morris-chang" and not any("research agent" in c for c in fake.calls)
+    # Pin Musk: he moves to the front of the cards and the menu.
+    [b for b in at.button if b.key == "pin-f-elon-musk"][0].click()
+    run(at)
+    L = at.session_state["learner"]
+    assert L["pinned"] == ["f-elon-musk"]
+    keys = [b.key for b in at.button if b.key and b.key.startswith("go-")]
+    assert keys[0] == "go-f-elon-musk"
+    sb = [s for s in at.selectbox if s.label == "Compare with"][0]
+    assert sb.options[0].startswith("📌 Elon Musk")
+    [b for b in at.button if b.key == "pin-f-elon-musk"][0].click()
+    run(at)
+    assert at.session_state["learner"]["pinned"] == []
+    # Pin the person on screen with the button beside the summary.
+    [b for b in at.button if b.key == "pin-current"][0].click()
+    run(at)
+    assert at.session_state["learner"]["pinned"] == ["f-morris-chang"]
+
+
+def test_old_research_of_a_featured_person_moves_to_the_stored_profile(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
+    at = new_app()
+    run(at)
+    L = at.session_state["learner"]
+    L["people"] = [{"id": "p-morris-chang", "name": "Morris Chang", "years": "1931–", "known_for": "x",
+                    "v": {"comm": 85, "soft": 88, "phys": None, "lead": 90, "fin": 90, "crea": 86},
+                    "evidence": {}, "confidence": "high", "sources": [], "custom": True}]
+    L["compare_with"] = "p-morris-chang"
+    run(at)
+    assert at.session_state["learner"]["compare_with"] == "f-morris-chang"
+    sb = [s for s in at.selectbox if s.label == "Compare with"][0]
+    assert sum("Morris Chang" in o for o in sb.options) == 1
 
 
 def test_sign_in_button_when_google_is_configured(monkeypatch):
@@ -504,7 +555,8 @@ def test_radar_shows_six_areas_and_topics_have_their_own_scores(monkeypatch):
     S.add_custom_area(learner, "Japanese", "", "quiz", 30)
     at.session_state["learner"] = learner
     run(at)
-    radar_fig = json.loads(at.get("plotly_chart")[0].proto.spec)
+    figs = [json.loads(c.proto.spec) for c in at.get("plotly_chart")]
+    radar_fig = next(f for f in figs if "Fitness" in f["data"][-1].get("theta", []))  # Progress radar
     assert set(radar_fig["data"][-1]["theta"][:6]) == {"Communication", "Technology", "Fitness", "People", "Reasoning",
                                                      "Creativity"} and "Japanese" not in radar_fig["data"][-1]["theta"]
     assert any("Inside each area" in m.value for m in at.markdown)
