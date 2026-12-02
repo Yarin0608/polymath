@@ -1329,11 +1329,41 @@ def trend(areas):
     return fig
 
 
+def topic_drilldown(a):
+    """Scores of the topics inside one area, next to the area's own score."""
+    d = A[a]
+    rows = S.topic_table(L, a)
+    st.markdown(f"<div class='pm-head' style='--c:{d['color']}'><div><div class='pm-agent'>{esc(d['agent'])}</div>"
+                f"<div class='pm-area'>{esc(d['name'])}: {S.score(L, a):.1f}</div></div></div>", unsafe_allow_html=True)
+    practised = [r for r in rows if r["score"] is not None]
+    if practised:
+        fig = go.Figure(go.Bar(x=[r["score"] for r in practised], y=[r["topic"] for r in practised], orientation="h",
+                               marker_color=d["color"], text=[f"{r['score']:.1f}" for r in practised],
+                               textposition="outside", cliponaxis=False,
+                               hovertemplate="%{y}: %{x:.1f}<extra></extra>"))
+        fig.add_vline(x=S.score(L, a), line_dash="dot", line_color="#5A6170",
+                      annotation_text=f"{d['name']} {S.score(L, a):.1f}", annotation_position="top")
+        fig.update_layout(height=70 + 46 * len(practised), margin=dict(l=10, r=40, t=34, b=10),
+                          xaxis=dict(range=[0, 100], gridcolor="#E3E6DE"), yaxis=dict(autorange="reversed"),
+                          paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", showlegend=False,
+                          font=dict(family="Source Sans Pro, sans-serif", size=13))
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    st.dataframe(pd.DataFrame([{"Topic": r["topic"], "Weight": "●" * r["weight"] if r["weight"] else "off",
+                                "Sessions": r["sessions"], "Score": r["score"], "Change": r["change"]} for r in rows]),
+                 hide_index=True, width="stretch",
+                 column_config={"Score": st.column_config.NumberColumn(format="%.1f"),
+                                "Change": st.column_config.NumberColumn(format="%+.1f", help="Since the topic was first practised")})
+    st.caption("A topic gets its own score once you finish a task on it, starting from the area's score at that time; "
+               "the area score moves with every task in the area. Change topics and weights in Setup."
+               if rows else "No topics yet. Pick some in Setup.")
+
+
 with tab_progress:
-    areas = L["selected"]
-    st.caption(f"Day {L['history'][0]['day']} to Day {S.day(L)} across {len(areas)} areas. Scores run from 0 (novice) to 100 (expert).")
+    areas = CORE_SEL  # the radar and charts show the six foundation areas; topics are inside each one
+    st.caption(f"Day {L['history'][0]['day']} to Day {S.day(L)} across the {len(areas)} foundation areas. "
+               "Scores run from 0 (novice) to 100 (expert).")
     series = [{"name": "Start", "v": L["history"][0]["s"], "color": "#8A909C", "dash": "dash", "w": 1.5}]
-    if HAS_TYPE and len(CORE_SEL) == len(areas):  # role-model profiles only cover the six core areas
+    if HAS_TYPE:
         best = figure_matches(S.today(L)["s"], areas)[0]
         series.append({"name": f"{best['name']}'s shape at your level", "v": scaled_profile(best["v"], S.today(L)["s"], areas),
                        "color": "#171C26", "dash": "dot", "w": 1.6})
@@ -1343,24 +1373,32 @@ with tab_progress:
     with c1:
         st.markdown("#### Shape of your skills")
         st.plotly_chart(radar(areas, series), width="stretch")
-        if len(CORE_SEL) < len(areas):
-            st.caption("Role-model shapes cover only the six core areas, so none is drawn here while you train "
-                       "areas of your own. The Compare tab compares you on the areas you share with someone.")
     with c2:
         st.markdown("#### Scores over time")
         st.plotly_chart(trend(areas), width="stretch")
         st.caption("How a score moves: every task is pitched relative to your level, as in a chess rating. Beat the "
                    "expected result at that difficulty and the score rises; fall short and it drops slightly.")
+
+    st.markdown("#### Inside each area")
+    pick = st.segmented_control("Area", areas, format_func=lambda a: A[a]["name"], default=areas[0] if areas else None,
+                                key="progress-area", label_visibility="collapsed")
+    if pick:
+        topic_drilldown(pick)
+
+    st.markdown("#### All areas")
     rows = []
     for a in areas:
         last = [l for l in L["log"] if l["domain"] == a][-1:]
-        rows.append({"Area": A[a]["name"] + (f" (yours, from Day {A[a]['added_day']})" if A[a].get("custom") else ""),
-                     "Start": S.first_score(L, a), "7 days ago": S.days_ago(L, a, 7), "Today": S.score(L, a),
-                     "Change": round1(S.score(L, a) - S.first_score(L, a)), "Assessed by": A[a]["method"],
+        rows.append({"Area": A[a]["name"], "Start": S.first_score(L, a), "7 days ago": S.days_ago(L, a, 7),
+                     "Today": S.score(L, a), "Change": round1(S.score(L, a) - S.first_score(L, a)),
+                     "Topics": ", ".join(S.topic_weights(L, a)) or "–", "Assessed by": A[a]["method"],
                      "Latest activity": f"Day {last[0]['day']}: {last[0]['text']}" if last else "–"})
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
                  column_config={c: st.column_config.NumberColumn(format="%.1f") for c in ["Start", "7 days ago", "Today"]} |
                                {"Change": st.column_config.NumberColumn(format="%+.1f")})
+    if L["custom_areas"]:
+        st.caption("Areas you added in an earlier version aren't on these charts. Move them into one of the six areas "
+                   "as a topic in Setup.")
 
 
 # ------------------------------------------------------------------ Compare
@@ -1433,7 +1471,7 @@ with tab_compare:
                 research_new(new_name.strip())
 
     P = idx[L["compare_with"]]
-    cmp_ = compare(you, P, L["selected"])
+    cmp_ = compare(you, P, CORE_SEL)
     ptype = person_type(P)
 
     if not cmp_["enough"]:
@@ -1490,7 +1528,7 @@ with tab_compare:
                     st.rerun()
 
         rows = []
-        for a in all_keys(L):
+        for a in AREAS:
             them = P["v"].get(a)
             mine = a in L["selected"]
             row = {"Area": A[a]["name"], P["name"]: "–" if them is None else str(them),
@@ -1534,7 +1572,7 @@ with tab_compare:
 def type_tab():
     t, fam = TI["type"], TI["family"]
     c = fam["color"]
-    edge = min(L["selected"], key=lambda a: S.score(L, a))
+    edge = min(CORE_SEL, key=lambda a: S.score(L, a))
     tc1, tc2 = st.columns([1.2, 1], gap="large")
     tc1.markdown(
         f"<div class='pm-type' style='--c:{c}'>"
@@ -1543,7 +1581,7 @@ def type_tab():
         f"<p style='font-size:17px;margin:8px 0 4px'><b>{esc(t['tagline'])}</b></p>"
         f"<p style='margin:0;max-width:70ch'>{esc(t['desc'])}</p></div>", unsafe_allow_html=True)
     with tc2:
-        st.plotly_chart(radar(L["selected"], [
+        st.plotly_chart(radar(CORE_SEL or AREAS, [
             {"name": f"Your skills (Day {S.day(L)})", "v": S.today(L)["s"], "color": c, "fill": "toself",
              "fillcolor": "rgba(43,58,103,0.12)", "w": 2.4, "dots": True}], height=330), width="stretch")
     st.write("")
@@ -1604,7 +1642,7 @@ with tab_type:
                      f"because the 16 types and the role models are built on them. You train {len(CORE_SEL)} of them; "
                      f"add {MIN_CORE - len(CORE_SEL)} more in **Setup** to get your type and role-model matches.")
         with nc2:
-            st.plotly_chart(radar(L["selected"], [
+            st.plotly_chart(radar(CORE_SEL or AREAS, [
                 {"name": f"Your skills (Day {S.day(L)})", "v": S.today(L)["s"], "color": ACCENT, "fill": "toself",
                  "fillcolor": "rgba(43,58,103,0.12)", "w": 2.4, "dots": True}], height=330), width="stretch")
     with st.expander("How the type is worked out"):
@@ -1796,13 +1834,22 @@ def setup_areas():
     custom = L["custom_areas"]
     if custom:  # areas added in an earlier version of the app
         st.markdown("#### Areas you added earlier")
-        st.caption("Polymath now uses topics inside the six areas instead. You can keep training these or delete them.")
+        st.caption("Polymath now uses topics inside the six areas instead. Move each one into an area as a topic "
+                   "(its score comes along), or delete it.")
         for k, info in list(custom.items()):
             with st.container(border=True):
                 r1, r2 = st.columns([5, 1.2])
                 r1.markdown(f"<span style='color:{info['color']}'>●</span> **{esc(info['name'])}** · "
                             f"{CUSTOM_KINDS[info['kind']]['label']} · {S.score(L, k):.1f} · added Day {info['added_day']}",
                             unsafe_allow_html=True)
+                m1, m2 = r1.columns([2, 1], vertical_alignment="bottom")
+                dest = m1.selectbox(f"Move {info['name']} into", AREAS, format_func=lambda a: AREA[a]["name"],
+                                    key=f"move-to-{k}")
+                if m2.button("Move as a topic", key=f"move-{k}", width="stretch"):
+                    S.move_custom_area_to_topic(L, k, dest)
+                    persist()
+                    flash(f"{info['name']} is now a topic in {AREA[dest]['name']}, keeping its score.", "ok")
+                    st.rerun()
                 with r2.popover("Delete", width="stretch"):
                     st.write(f"Delete **{esc(info['name'])}** with its scores, tasks and log? This can't be undone.")
                     if st.button(f"Delete {info['name']}", key=f"del-{k}", type="primary"):

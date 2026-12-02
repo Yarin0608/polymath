@@ -495,3 +495,31 @@ def test_delete_my_data_removes_progress_and_key(monkeypatch, tmp_path):
     run(at)
     assert store.load("yarin@example.com") is None and store.load_key("yarin@example.com") is None
     assert at.session_state["onboarding"]
+
+
+def test_radar_shows_six_areas_and_topics_have_their_own_scores(monkeypatch):
+    no_keys(monkeypatch)
+    at = new_app()
+    learner = S.demo_learner()
+    S.add_custom_area(learner, "Japanese", "", "quiz", 30)
+    at.session_state["learner"] = learner
+    run(at)
+    radar_fig = json.loads(at.get("plotly_chart")[0].proto.spec)
+    assert set(radar_fig["data"][-1]["theta"][:6]) == {"Communication", "Technology", "Fitness", "People", "Reasoning",
+                                                     "Creativity"} and "Japanese" not in radar_fig["data"][-1]["theta"]
+    assert any("Inside each area" in m.value for m in at.markdown)
+    # Move the old area into Communication as a topic; its score comes along
+    at.selectbox(key="move-to-x-japanese").set_value("comm")
+    button(at, "Move as a topic").click()
+    run(at)
+    L = at.session_state["learner"]
+    assert "x-japanese" not in L["custom_areas"] and L["topic_scores"]["comm"]["Japanese"]["score"] == 30
+
+
+def test_finishing_a_task_scores_its_topic(monkeypatch):
+    s = S.new_learner("Y", AREAS, "standard", {"fin": 50})
+    s["plans"]["fin"]["topic"] = "Investing"
+    S.apply_activity(s, "fin", 100, "Quiz 3/3", 20)
+    ts = s["topic_scores"]["fin"]["Investing"]
+    assert ts["first"] == 50 and ts["score"] > 50 and ts["sessions"] == 1
+    assert S.topic_table(s, "fin")[0]["topic"] == "Investing"

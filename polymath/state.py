@@ -36,6 +36,7 @@ def _base(name, selected, intensity):
         "people": [], "compare_with": None, "custom_areas": {}, "rated": list(selected),
         "topics": {a: {t: DEFAULT_WEIGHT for t in DEFAULT_TOPICS[a]} for a in AREAS},
         "own_topics": {a: [] for a in AREAS}, "topic_counts": {a: {} for a in AREAS},
+        "topic_scores": {a: {} for a in AREAS},
         "demo": False,
     }
 
@@ -64,6 +65,33 @@ def new_learner(name: str, selected: list, intensity: str, ratings: dict, custom
 
 def topic_weights(s, a) -> dict:
     return s.get("topics", {}).get(a, {})
+
+
+def topic_table(s, a):
+    """Every topic in an area that is chosen or has been practised: weight, sessions, score and change."""
+    ws = topic_weights(s, a)
+    scores = s.get("topic_scores", {}).get(a, {})
+    rows = []
+    for t in list(ws) + [t for t in scores if t not in ws]:
+        sc = scores.get(t)
+        rows.append({"topic": t, "weight": ws.get(t, 0), "sessions": sc["sessions"] if sc else 0,
+                     "score": round1(sc["score"]) if sc else None,
+                     "change": round1(sc["score"] - sc["first"]) if sc else None})
+    return sorted(rows, key=lambda r: (r["score"] is None, -(r["score"] or 0), -r["weight"]))
+
+
+def move_custom_area_to_topic(s, key, area):
+    """Turn an area added in an earlier version into a topic of one of the six areas, keeping its score."""
+    info = s["custom_areas"].get(key)
+    if not info or area not in AREAS:
+        return None
+    name = add_own_topic(s, area, info["name"])
+    first = s["history"][0]["s"].get(key, score(s, key))
+    sessions = sum(1 for l in s["log"] if l["domain"] == key)
+    s.setdefault("topic_scores", {}).setdefault(area, {})[name] = {
+        "score": score(s, key), "first": first, "sessions": sessions, "last_day": day(s)}
+    remove_custom_area(s, key)
+    return name
 
 
 def set_topic_weight(s, a, topic, weight):
@@ -149,6 +177,13 @@ def demo_learner() -> dict:
             scores[a] = round1(v)
         s["history"].append({"day": d, "s": scores})
     s["history"].append({"day": 31, "s": dict(s["history"][-1]["s"])})
+    # Example topic scores: the first topic a little ahead of its area, the second a little behind.
+    for i, a in enumerate(AREAS):
+        for j, (t, off, n) in enumerate(zip(DEFAULT_TOPICS[a], (3.5, -4.0), (9, 6))):
+            first = DEMO_START[a] + (2.0 if j == 0 else -1.0)
+            s["topic_scores"][a][t] = {"score": round1(score(s, a) + off), "first": round1(first),
+                                       "sessions": n, "last_day": 30 - i % 3}
+            s["topic_counts"][a][t] = n
     return s
 
 
@@ -188,8 +223,17 @@ def add_xp(s, n):
 def apply_activity(s, a, performance, text, xp):
     """Score a finished exercise. performance is 0-100. Returns the score change."""
     offset = INTENSITY[s["intensity"]]["offset"]
-    new, delta = update(score(s, a), performance, offset)
+    before = score(s, a)
+    new, delta = update(before, performance, offset)
     today(s)["s"][a] = new
+    topic = (s["plans"].get(a) or {}).get("topic")
+    if topic and a in AREAS:
+        # A topic has its own score, starting from the area's score the first time it is practised.
+        ts = s.setdefault("topic_scores", {}).setdefault(a, {}).setdefault(
+            topic, {"score": before, "first": before, "sessions": 0, "last_day": day(s)})
+        ts["score"], _ = update(ts["score"], performance, offset)
+        ts["sessions"] += 1
+        ts["last_day"] = day(s)
     s["log"].append({"day": day(s), "domain": a, "text": f"{text} ({delta:+.1f})"})
     add_xp(s, xp)
     return delta
