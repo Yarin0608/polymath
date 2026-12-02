@@ -1,26 +1,89 @@
-"""The six core growth areas, the areas a learner adds, their agents and the intensity settings."""
+"""The six core growth areas, their topics, areas a learner added earlier, agents and intensity."""
 
 import hashlib
 import re
 
 AREAS = ["comm", "soft", "phys", "lead", "fin", "crea"]
 
-# kind decides the exercise type: quiz, writing (comm), idea round (crea),
-# scenario (lead) or self-logged workout (phys).
+# Six fixed, broad areas. Internal keys stay the same as earlier versions so saved progress still loads.
+# kind decides the exercise type: quiz, writing (comm), idea round (crea), scenario (lead) or
+# self-logged workout (phys). A topic can switch an area to a self-logged practice (see TOPIC_KIND).
 AREA = {
     "comm": {"name": "Communication", "short": "Communication", "code": "COM",
-             "agent": "Rhetoric coach", "method": "Rubric-graded writing", "kind": "comm", "color": "#B26A12"},
-    "soft": {"name": "Software", "short": "Software", "code": "SOF",
-             "agent": "Systems tutor", "method": "Adaptive quiz", "kind": "quiz", "color": "#2A68B8"},
-    "phys": {"name": "Physical strength", "short": "Physical", "code": "PHY",
-             "agent": "Strength coach", "method": "Self-logged workouts", "kind": "phys", "color": "#BC3B33"},
-    "lead": {"name": "Leadership", "short": "Leadership", "code": "LEA",
-             "agent": "Leadership mentor", "method": "Situational judgment test", "kind": "lead", "color": "#7444B8"},
-    "fin": {"name": "Financial knowledge", "short": "Finance", "code": "FIN",
-            "agent": "Finance tutor", "method": "Adaptive quiz", "kind": "quiz", "color": "#1C8A60"},
+             "agent": "Rhetoric coach", "method": "Rubric-graded writing", "kind": "comm", "color": "#B26A12",
+             "about": "writing, speaking, explaining and languages"},
+    "soft": {"name": "Technology", "short": "Technology", "code": "TEC",
+             "agent": "Technology tutor", "method": "Adaptive quiz", "kind": "quiz", "color": "#2A68B8",
+             "about": "coding, data, AI and digital tools"},
+    "phys": {"name": "Fitness", "short": "Fitness", "code": "FIT",
+             "agent": "Fitness coach", "method": "Self-logged workouts", "kind": "phys", "color": "#BC3B33",
+             "about": "strength, endurance, mobility and recovery"},
+    "lead": {"name": "People", "short": "People", "code": "PEO",
+             "agent": "People mentor", "method": "Situational judgment test", "kind": "lead", "color": "#7444B8",
+             "about": "leadership, teamwork, persuasion and relationships"},
+    "fin": {"name": "Reasoning", "short": "Reasoning", "code": "REA",
+            "agent": "Reasoning tutor", "method": "Adaptive quiz", "kind": "quiz", "color": "#1C8A60",
+            "about": "logic, numbers, decisions and money"},
     "crea": {"name": "Creativity", "short": "Creativity", "code": "CRE",
-             "agent": "Creativity coach", "method": "Alternative Uses Test", "kind": "crea", "color": "#B23A70"},
+             "agent": "Creativity coach", "method": "Idea round", "kind": "crea", "color": "#B23A70",
+             "about": "ideas, design and making things"},
 }
+
+# Topics a learner can pick inside each area. Each area keeps its exercise format; the topic decides
+# what the agent writes about. Learners can add their own topics too (e.g. Japanese under Communication).
+TOPICS = {
+    "comm": ["Clear writing", "Public speaking", "Storytelling", "Explaining technical ideas", "Business emails",
+             "Presentations", "Debate and argument", "Active listening", "Interviewing", "Editing for concision",
+             "Writing for social media", "Cross-cultural communication"],
+    "soft": ["Python", "Data analysis", "SQL and databases", "AI and machine learning", "Web development",
+             "Algorithms", "Git and developer tools", "Spreadsheets and automation", "Cybersecurity basics",
+             "Cloud and DevOps", "System design", "Working with AI tools"],
+    "phys": ["Strength training", "Bodyweight training", "Core strength", "Running", "Cycling", "Swimming",
+             "HIIT", "Mobility and flexibility", "Yoga", "Posture", "Walking", "Sleep and recovery"],
+    "lead": ["Leading a team", "Giving feedback", "Negotiation", "Conflict resolution", "Delegation", "Networking",
+             "Running meetings", "Persuasion and influence", "Coaching others", "Hiring and interviewing",
+             "Managing up", "Teamwork"],
+    "fin": ["Logic and arguments", "Probability and statistics", "Estimation", "Decision making",
+            "Cognitive biases", "Personal finance", "Corporate finance", "Investing", "Economics",
+            "Reading data and charts", "Mental math", "Game theory"],
+    "crea": ["Idea generation", "Design thinking", "Visual design", "Creative writing", "Product ideas",
+             "Problem reframing", "Brainstorming", "Drawing and sketching", "Photography", "Music",
+             "Humour", "Innovation strategy"],
+}
+
+# Fitness topics that aren't about strength reps use a timed, self-logged practice instead of the
+# push-up/plank/squat log.
+STRENGTH_TOPICS = {"Strength training", "Bodyweight training", "Core strength"}
+
+MAX_WEIGHT = 5        # tap a topic bubble to cycle its weight 1..5, then off
+DEFAULT_WEIGHT = 3
+MAX_OWN_TOPICS = 6    # topics a learner can add to one area
+DEFAULT_TOPICS = {"comm": ["Clear writing", "Presentations"], "soft": ["Python", "Data analysis"],
+                  "phys": ["Strength training", "Running"], "lead": ["Giving feedback", "Negotiation"],
+                  "fin": ["Decision making", "Corporate finance"], "crea": ["Idea generation", "Product ideas"]}
+
+
+def topic_kind(a: str, topic: str | None) -> str:
+    """The exercise format for a topic: the area's own, except non-strength fitness topics."""
+    kind = AREA[a]["kind"] if a in AREA else None
+    if a == "phys" and topic and topic not in STRENGTH_TOPICS:
+        return "practice"
+    return kind
+
+
+def next_weight(w: int) -> int:
+    """Tapping a bubble: off -> 1 -> 2 ... -> 5 -> off."""
+    return 0 if w >= MAX_WEIGHT else w + 1
+
+
+def pick_topic(weights: dict, counts: dict):
+    """The topic furthest behind its share: over time each topic comes up in proportion to its weight."""
+    live = {t: w for t, w in (weights or {}).items() if w > 0}
+    if not live:
+        return None
+    counts = counts or {}
+    return min(live, key=lambda t: ((counts.get(t, 0) + 1) / live[t], counts.get(t, 0)))
+
 
 # offset: how many points above (+) or below (-) the learner's level tasks are pitched.
 INTENSITY = {
@@ -120,9 +183,9 @@ def area_key_for(name: str, custom: dict | None = None):
     for key, info in custom.items():
         if re.search(r"(?<!\w)" + re.escape(info["name"].lower()) + r"(?!\w)", n):
             return key
-    stems = {"comm": "communic", "soft": "software", "phys": "physical", "lead": "leader",
-             "fin": "financ", "crea": "creativ"}
-    for key, stem in stems.items():
-        if stem in n:
+    stems = {"comm": ["communic"], "soft": ["technolog", "software"], "phys": ["fitness", "physical"],
+             "lead": ["people", "leader"], "fin": ["reasoning", "financ"], "crea": ["creativ"]}
+    for key, words in stems.items():
+        if any(w in n for w in words):
             return key
     return None

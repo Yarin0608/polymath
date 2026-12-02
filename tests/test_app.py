@@ -9,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 import polymath.auth
 import polymath.llm
 from polymath import state as S
-from polymath.areas import AREAS
+from polymath.areas import AREAS, TOPICS
 from polymath.content import SAMPLE_PLANS
 
 
@@ -23,17 +23,24 @@ class FakeLLM:
 
     def text(self, prompt, **k):
         self.calls.append(prompt)
-        return "The data shows steady progress. The Finance tutor could supply topics."
+        return "The data shows steady progress. The Reasoning tutor could supply topics."
 
     def json(self, prompt, **k):
         self.calls.append(prompt)
         if "orchestrator" in prompt:
-            return {"bridges": [{"areas": ["Financial knowledge", "Communication"], "insight": "Knows more than they can explain.",
+            return {"bridges": [{"areas": ["Reasoning", "Communication"], "insight": "Knows more than they can explain.",
                                  "challenge": "Write an 80-word stock pitch."}],
-                    "adjustments": {"Communication": "Use finance topics for writing.", "Financial knowledge": "Harder questions on cash flow.",
-                                    "Creativity": "Frame idea rounds around business problems.", "Software": "Data structures first.",
-                                    "Leadership": "Ask for a written rationale."},
-                    "trajectory": "Heading toward an operator-investor shape.", "focus": ["Software: x", "Communication: y", "Finance: z"]}
+                    "adjustments": {"Communication": "Use finance topics for writing.", "Reasoning": "Harder questions on cash flow.",
+                                    "Creativity": "Frame idea rounds around business problems.", "Technology": "Data structures first.",
+                                    "People": "Ask for a written rationale."},
+                    "trajectory": "Heading toward an operator-investor shape.", "focus": ["Technology: x", "Communication: y", "Reasoning: z"]}
+        if "The other coaches wrote" in prompt:
+            return {"replies": [{"to": "Communication", "text": "Use real company cases in your writing tasks."},
+                                {"to": "Creativity", "text": "Run an idea round before my next task."}]}
+        if '"drill"' in prompt:
+            return {"reading": {"title": "Easy pace", "summary": "Most runs should be conversational.", "takeaway": "Slow down."},
+                    "drill": {"task": "Run 20 minutes at a talking pace.", "minutes": 20, "check": "You can speak in sentences."},
+                    "applied_adjustment": ""}
         if "grading a short written explanation" in prompt:
             return {"clarity": 4, "structure": 3, "concision": 5, "accuracy": 4, "feedback": "Good.", "better_opening": "Cash pays bills."}
         if "Alternative Uses" in prompt:
@@ -57,10 +64,10 @@ class FakeLLM:
         self.calls.append(prompt)
         return (json.dumps({"name": "Morris Chang", "years": "1931–", "known_for": "Founded TSMC.",
                             "ratings": {"Communication": {"score": 70, "evidence": "Speaks often on industry strategy."},
-                                        "Software": {"score": 80, "evidence": "Engineer by training."},
-                                        "Physical strength": {"score": None, "evidence": "No public evidence."},
-                                        "Leadership": {"score": 95, "evidence": "Built TSMC into the largest foundry."},
-                                        "Financial knowledge": {"score": 85, "evidence": "Pioneered the foundry business model."},
+                                        "Technology": {"score": 80, "evidence": "Engineer by training."},
+                                        "Fitness": {"score": None, "evidence": "No public evidence."},
+                                        "People": {"score": 95, "evidence": "Built TSMC into the largest foundry."},
+                                        "Reasoning": {"score": 85, "evidence": "Pioneered the foundry business model."},
                                         "Creativity": {"score": 80, "evidence": "Invented the pure-play foundry model."}},
                             "confidence": "high"}),
                 [{"url": "https://example.com/a", "title": "Source A"}])
@@ -109,8 +116,7 @@ def test_demo_quiz_and_close_day(monkeypatch):
     assert len(radios) == 3
     for r, ans in zip(radios, [0, 1, 1]):
         r.set_value(ans)
-    btn = [b for b in at.button if b.label == "Check answers"]
-    btn[1].click()  # Software card comes first, then Finance
+    [b for b in at.button if b.label == "Check answers" and "quiz-fin-" in (b.key or "")][0].click()
     run(at)
     learner = at.session_state["learner"]
     assert learner["log"][-1]["domain"] == "fin" and "3/3" in learner["log"][-1]["text"]
@@ -203,11 +209,20 @@ def click(at, key):
     return run(at)
 
 
-def walk_to_areas(at, name="Yarin"):
-    """Start screen → name → area bubbles, for a visitor who isn't signed in."""
+def walk_to_topics(at, name="Yarin"):
+    """Start screen → name → the first area's topic bubbles, for a visitor who isn't signed in."""
     click(at, "ob-begin")
     at.text_input(key="ob-name").set_value(name)
     return click(at, "ob-next")
+
+
+def pick_topics(at, first=None):
+    """Pick the first topic in every remaining area (and optionally set the first area's topics yourself)."""
+    while at.session_state["ob"]["step"] == "topics":
+        a = AREAS[at.session_state["ob"]["ti"]]
+        if not at.session_state["ob"]["topics"].get(a):
+            click(at, f"bub-ob-{a}-0")
+        click(at, "ob-next")
 
 
 def finish_setup(at, level=2, intensity="standard"):
@@ -230,73 +245,72 @@ def test_first_visit_shows_start_screen_then_demo(monkeypatch):
     assert len(at.tabs) == 6 and at.session_state["learner"]["demo"]
 
 
-def test_one_question_per_screen_with_bubbles_and_own_area(monkeypatch):
+def test_topic_bubbles_one_area_per_screen_with_weights_and_own_topic(monkeypatch):
     no_keys(monkeypatch)
-    at = walk_to_areas(run(new_app(skip_onboarding=False)))
-    assert at.session_state["ob"]["step"] == "areas"
-    assert {b.key for b in at.button if b.key and b.key.startswith("bub-")} == {f"bub-{a}" for a in AREAS} | {"bub-add"}
+    at = walk_to_topics(run(new_app(skip_onboarding=False)))
+    o = lambda: at.session_state["ob"]
+    assert o()["step"] == "topics" and o()["ti"] == 0
+    keys = {b.key for b in at.button if b.key and b.key.startswith("bub-ob-comm-")}
+    assert len(keys) == len(TOPICS["comm"]) + 1  # ten-plus topics and the add bubble
     assert at.button(key="ob-next").disabled
-    for a in ("comm", "fin"):
-        click(at, f"bub-{a}")
-    click(at, "bub-crea")
-    click(at, "bub-crea")  # tapping again deselects
-    assert at.session_state["ob"]["core"] == ["comm", "fin"]
-    # Add an area of your own: name, goal, format, one screen each
-    click(at, "bub-add")
-    at.text_input(key="ob-own-name").set_value("Guitar")
+    click(at, "bub-ob-comm-1")                      # Public speaking: 1 dot
+    click(at, "bub-ob-comm-1")                      # 2 dots
+    for _ in range(3):
+        click(at, "bub-ob-comm-0")                  # Clear writing: 3 dots
+    for _ in range(6):
+        click(at, "bub-ob-comm-5")                  # 1..5 then off again
+    assert o()["topics"]["comm"] == {"Public speaking": 2, "Clear writing": 3}
+    assert at.button(key="bub-ob-comm-0").label == "Clear writing ●●●"
+    # Add your own topic under Communication
+    click(at, "bub-ob-comm-add")
+    assert o()["step"] == "own_topic"
+    at.text_input(key="ob-own-topic").set_value("Japanese")
     click(at, "ob-next")
-    at.text_input(key="ob-own-goal").set_value("Fingerstyle songs")
+    assert o()["step"] == "topics" and o()["own"]["comm"] == ["Japanese"]
+    assert at.button(key=f"bub-ob-comm-{len(TOPICS['comm'])}").label == "Japanese ●●●"
+    assert any("Your mix" in c.value and "Japanese" in c.value for c in at.caption)
     click(at, "ob-next")
-    click(at, "opt-fmt-practice")
-    assert at.session_state["ob"]["step"] == "areas" and at.button(key="bub-own0").label == "✓ Guitar"
-    assert not at.button(key="ob-next").disabled
-    click(at, "ob-next")
-    # One level question per area, in order
+    assert o()["ti"] == 1  # next area: Technology
+    pick_topics(at)
+    assert o()["step"] == "level"
     asked = []
-    while at.session_state["ob"]["step"] == "level":
+    while o()["step"] == "level":
         asked.append(next(m.value for m in at.markdown if "How would you rate" in m.value))
-        click(at, "opt-lvl-1" if "Guitar" in asked[-1] else "opt-lvl-2")
-    assert ["Communication" in asked[0], "Financial knowledge" in asked[1], "Guitar" in asked[2]] == [True] * 3
+        click(at, "opt-lvl-3")
+    assert len(asked) == 6 and "Communication" in asked[0] and "Creativity" in asked[5]
     click(at, "opt-int-light")
-    assert at.session_state["ob"]["step"] == "key"  # no key yet, so the app asks for one
+    assert o()["step"] == "key"
     click(at, "ob-skip")
     click(at, "ob-next")
     L = at.session_state["learner"]
-    assert L["name"] == "Yarin" and L["intensity"] == "light" and L["selected"] == ["comm", "fin", "x-guitar"]
-    assert L["history"][0]["s"]["comm"] == 50 and L["history"][0]["s"]["x-guitar"] == 30
-    assert L["custom_areas"]["x-guitar"]["focus"] == "Fingerstyle songs"
+    assert L["selected"] == AREAS and L["intensity"] == "light"
+    assert L["topics"]["comm"] == {"Public speaking": 2, "Clear writing": 3, "Japanese": 3}
+    assert L["own_topics"]["comm"] == ["Japanese"] and L["topics"]["soft"] == {TOPICS["soft"][0]: 1}
+    assert all(L["history"][0]["s"][a] == 70 for a in AREAS)
     assert len(at.tabs) == 6
-    md = " ".join(m.value for m in at.markdown)
-    assert "No type yet" in md and "Not yet" in md  # only two core areas, so no type
-    # The practice log moves the new area's score
-    [n for n in at.number_input if n.key and n.key.startswith("pm-x-guitar")][0].set_value(20)
-    [x for x in at.select_slider if x.key and x.key.startswith("pq-x-guitar")][0].set_value(4)
-    button(at, "Log practice").click()
-    run(at)
-    L = at.session_state["learner"]
-    assert L["log"][-1]["domain"] == "x-guitar" and S.score(L, "x-guitar") > 30
+    assert not any("No type yet" in m.value for m in at.markdown)
 
 
 def test_back_buttons_keep_answers(monkeypatch):
     no_keys(monkeypatch)
-    at = walk_to_areas(run(new_app(skip_onboarding=False)))
-    for a in ("comm", "fin", "lead"):
-        click(at, f"bub-{a}")
+    at = walk_to_topics(run(new_app(skip_onboarding=False)))
+    click(at, "bub-ob-comm-2")
     click(at, "ob-next")
+    click(at, "ob-back")
+    assert at.session_state["ob"]["ti"] == 0 and at.button(key="bub-ob-comm-2").label.endswith("●")
+    pick_topics(at)
     click(at, "opt-lvl-4")
     click(at, "ob-back")
     assert at.session_state["ob"]["li"] == 0 and at.button(key="opt-lvl-4").label.startswith("✓")
     click(at, "ob-back")
-    assert at.session_state["ob"]["step"] == "areas" and set(at.session_state["ob"]["core"]) == {"comm", "fin", "lead"}
+    assert at.session_state["ob"]["step"] == "topics" and at.session_state["ob"]["ti"] == 5
 
 
 def test_key_screen_connects_for_this_session(monkeypatch):
     no_keys(monkeypatch)
     monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
-    at = walk_to_areas(run(new_app(skip_onboarding=False)))
-    for a in ("comm", "fin", "lead"):
-        click(at, f"bub-{a}")
-    click(at, "ob-next")
+    at = walk_to_topics(run(new_app(skip_onboarding=False)))
+    pick_topics(at)
     while at.session_state["ob"]["step"] == "level":
         click(at, "opt-lvl-2")
     click(at, "opt-int-standard")
@@ -307,25 +321,28 @@ def test_key_screen_connects_for_this_session(monkeypatch):
     assert any("Live agents on" in s.value for s in at.success)
 
 
-def test_onboarding_live_writes_tasks_for_own_area(monkeypatch):
+def test_live_tasks_follow_the_chosen_topics(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
-    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
-    at = walk_to_areas(run(new_app(skip_onboarding=False)))
-    for a in ("comm", "fin", "lead"):
-        click(at, f"bub-{a}")
-    click(at, "bub-add")
-    at.text_input(key="ob-own-name").set_value("Japanese")
+    fake = FakeLLM()
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: fake)
+    at = walk_to_topics(run(new_app(skip_onboarding=False)))
+    click(at, "bub-ob-comm-add")
+    at.text_input(key="ob-own-topic").set_value("Japanese")
     click(at, "ob-next")
-    click(at, "ob-skip")
-    click(at, "opt-fmt-quiz")
     click(at, "ob-next")
+    phys = AREAS.index("phys")
+    while at.session_state["ob"]["step"] == "topics":
+        a = AREAS[at.session_state["ob"]["ti"]]
+        click(at, f"bub-ob-{a}-{TOPICS['phys'].index('Running') if a == 'phys' else 0}")
+        click(at, "ob-next")
     finish_setup(at)  # live, so there is no key screen
     L = at.session_state["learner"]
-    plan = L["plans"]["x-japanese"]
-    assert not plan.get("pending") and plan["reading"]["title"] == "Keigo basics" and len(plan["quiz"]) == 3
-    assert L["plan_history"]["x-japanese"] == []
+    assert L["plans"]["comm"]["topic"] == "Japanese" and L["plans"]["phys"]["topic"] == "Running"
+    assert L["plans"]["phys"]["kind"] == "practice" and "drill" in L["plans"]["phys"]
+    assert any("Today's topic: Japanese" in p for p in fake.calls)
+    assert L["topic_counts"]["comm"] == {"Japanese": 1}
     md = " ".join(m.value for m in at.markdown)
-    assert "Japanese coach" in md and "No type yet" not in md
+    assert "Topic · Japanese" in md and "Topic · Running" in md
 
 
 def test_login_screen_when_google_is_set_up(monkeypatch):
@@ -344,8 +361,8 @@ def test_signed_in_user_skips_to_areas_or_to_today(monkeypatch, tmp_path):
     at2 = AppTest.from_file("../app.py", default_timeout=30)
     at2.secrets["auth"] = AUTH_SECRETS
     run(at2)
-    assert at2.session_state["ob"]["step"] == "areas"  # no start screen, no name question
-    assert any("Yarin" in m.value and "get better at" in m.value for m in at2.markdown)
+    assert at2.session_state["ob"]["step"] == "topics"  # no start screen, no name question
+    assert any("Hi Yarin" in m.value and "work on in Communication" in m.value for m in at2.markdown)
     # Someone with saved progress goes straight to today's training
     learner = S.new_learner("Yarin", ["comm", "fin", "lead"], "standard", {})
     store.save(learner, "yarin@example.com")
@@ -355,48 +372,50 @@ def test_signed_in_user_skips_to_areas_or_to_today(monkeypatch, tmp_path):
     assert len(at3.tabs) == 6 and not at3.session_state["onboarding"]
 
 
-def test_setup_adds_rates_and_deletes_own_area(monkeypatch):
+def test_setup_edits_topics_and_weights(monkeypatch):
     no_keys(monkeypatch)
     at = run(new_app())
-    [t for t in at.text_input if t.label == "Area name"][0].set_value("Japanese")
-    [s_ for s_ in at.selectbox if s_.label == "Exercise format"][0].set_value("quiz")
-    button(at, "Add area").click()
-    run(at)
     L = at.session_state["learner"]
-    assert "x-japanese" in L["selected"] and L["plans"]["x-japanese"]["pending"]
-    assert all("x-japanese" in h["s"] for h in L["history"])
-    infos = " ".join(i.value for i in at.info)
-    assert "needs an API key" in infos
-    # A core area that was never rated asks for a starting level
-    at.session_state["learner"]["rated"].remove("phys")
+    first = TOPICS["comm"][0]
+    before = L["topics"]["comm"].get(first, 0)
+    click(at, "bub-s-comm-0")
+    assert at.session_state["learner"]["topics"]["comm"].get(first, 0) == (before + 1 if before < 5 else 0)
+    at.text_input(key="own-topic-comm").set_value("Japanese")
+    button(at, "Add").click()
     run(at)
-    sel = [m for m in at.multiselect if m.label == "Areas to train"][0]
-    sel.set_value(L["selected"] + ["phys"])
+    assert at.session_state["learner"]["own_topics"]["comm"] == ["Japanese"]
+    assert at.session_state["learner"]["topics"]["comm"]["Japanese"] == 3
+    # The last topic in an area can't be removed
+    at.session_state["learner"]["topics"]["comm"] = {first: 5}
     run(at)
-    at.slider(key="start-phys").set_value(70)
-    button(at, "Set starting level").click()
-    run(at)
-    L = at.session_state["learner"]
-    assert all(h["s"]["phys"] == 70 for h in L["history"]) and "phys" in L["rated"]
-    button(at, "Delete Japanese").click()
-    run(at)
-    L = at.session_state["learner"]
-    assert "x-japanese" not in L["custom_areas"] and "x-japanese" not in L["history"][-1]["s"]
+    click(at, "bub-s-comm-0")
+    assert at.session_state["learner"]["topics"]["comm"] == {first: 5}
+    assert any("at least one topic" in w.value for w in at.warning)
 
 
-def test_setup_adds_own_area_live(monkeypatch):
+def test_council_coaches_reply_to_each_other(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
     at = run(new_app())
-    [t for t in at.text_input if t.label == "Area name"][0].set_value("Japanese")
-    button(at, "Add area").click()
+    button(at, "Convene the council").click()
     run(at)
-    L = at.session_state["learner"]
-    assert L["plans"]["x-japanese"]["reading"]["title"] == "Keigo basics"
-    # The council includes the new area and its adjustment reaches the right agent
-    [b for b in at.button if b.label == "Convene the council"][0].click()
+    rep = at.session_state["learner"]["council"]
+    assert rep["replies"] and all(r["from"] != r["to"] for r in rep["replies"])
+    assert {r["to"] for r in rep["replies"]} <= {"comm", "crea"}
+    assert any("Coaches' replies" in m.value for m in at.markdown)
+
+
+def test_areas_added_in_an_earlier_version_can_be_deleted(monkeypatch):
+    no_keys(monkeypatch)
+    at = new_app()
+    learner = S.demo_learner()
+    S.add_custom_area(learner, "Guitar", "", "practice", 20)
+    at.session_state["learner"] = learner
     run(at)
-    assert "x-japanese" in at.session_state["learner"]["council"]["memos"]
+    assert any("Areas you added earlier" in m.value for m in at.markdown)
+    button(at, "Delete Guitar").click()
+    run(at)
+    assert "x-guitar" not in at.session_state["learner"]["custom_areas"]
 
 
 AUTH_SECRETS = {"redirect_uri": "http://localhost:8501/oauth2callback", "cookie_secret": "x",

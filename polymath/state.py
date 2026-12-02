@@ -15,14 +15,15 @@ Shape:
 import copy
 import random
 
-from .areas import AREAS, CUSTOM_COLORS, INTENSITY, all_keys, custom_key, make_custom_area, ordered
+from .areas import (AREAS, CUSTOM_COLORS, DEFAULT_TOPICS, DEFAULT_WEIGHT, INTENSITY, MAX_WEIGHT, TOPICS, all_keys,
+                    clean_name, custom_key, make_custom_area, ordered, pick_topic)
 from .content import DEMO_LOG, SAMPLE_PLANS, custom_sample_plan
 from .scoring import clamp, round1, update
 
 VERSION = 3
 
-DEMO_START = {"comm": 48, "soft": 36, "phys": 52, "lead": 43, "fin": 57, "crea": 49}
-DEMO_END = {"comm": 61, "soft": 47, "phys": 58, "lead": 49, "fin": 70, "crea": 57}
+DEMO_START = {"comm": 48, "soft": 36, "phys": 45, "lead": 43, "fin": 57, "crea": 49}
+DEMO_END = {"comm": 61, "soft": 47, "phys": 52, "lead": 49, "fin": 70, "crea": 57}
 
 
 def _base(name, selected, intensity):
@@ -33,11 +34,14 @@ def _base(name, selected, intensity):
         "plan_history": {a: [] for a in AREAS},
         "done": {}, "adjustments": {}, "council": None, "puzzle": None, "chats": {},
         "people": [], "compare_with": None, "custom_areas": {}, "rated": list(selected),
+        "topics": {a: {t: DEFAULT_WEIGHT for t in DEFAULT_TOPICS[a]} for a in AREAS},
+        "own_topics": {a: [] for a in AREAS}, "topic_counts": {a: {} for a in AREAS},
         "demo": False,
     }
 
 
-def new_learner(name: str, selected: list, intensity: str, ratings: dict, custom=None) -> dict:
+def new_learner(name: str, selected: list, intensity: str, ratings: dict, custom=None, topics=None,
+                own_topics=None) -> dict:
     """A new learner. Day 1 scores come from the learner's self-rating and move with graded work.
 
     selected: core area keys. custom: [{"name", "focus", "kind", "rating"}] for areas the learner adds.
@@ -47,7 +51,45 @@ def new_learner(name: str, selected: list, intensity: str, ratings: dict, custom
     s["rated"] = [a for a in AREAS if a in selected]
     for c in custom or []:
         add_custom_area(s, c["name"], c.get("focus", ""), c["kind"], c.get("rating", 50))
+    for a, ws in (topics or {}).items():
+        if a in AREAS:
+            s["topics"][a] = {t: int(w) for t, w in ws.items() if int(w) > 0}
+    for a, names in (own_topics or {}).items():
+        if a in AREAS:
+            s["own_topics"][a] = [clean_name(n) for n in names if clean_name(n)]
     return s
+
+
+# ---------- topics inside an area
+
+def topic_weights(s, a) -> dict:
+    return s.get("topics", {}).get(a, {})
+
+
+def set_topic_weight(s, a, topic, weight):
+    """0 removes the topic from training; 1-5 sets how often it comes up relative to the others."""
+    w = max(0, min(MAX_WEIGHT, int(weight)))
+    ws = s["topics"].setdefault(a, {})
+    if w:
+        ws[topic] = w
+    else:
+        ws.pop(topic, None)
+
+
+def add_own_topic(s, a, name, weight=DEFAULT_WEIGHT):
+    name = clean_name(name)
+    if not name:
+        return None
+    own = s["own_topics"].setdefault(a, [])
+    if name.lower() not in {t.lower() for t in TOPICS.get(a, []) + own}:
+        own.append(name)
+    set_topic_weight(s, a, name, weight)
+    return name
+
+
+def next_topic(s, a):
+    """Today's topic for an area, chosen so topics come up in proportion to their weights."""
+    return pick_topic(topic_weights(s, a), s.get("topic_counts", {}).get(a, {}))
 
 
 def add_custom_area(s: dict, name: str, focus: str, kind: str, rating: float) -> str:
@@ -94,7 +136,7 @@ def set_start_level(s: dict, a: str, rating: float):
 def demo_learner() -> dict:
     """30 simulated days from fixed start and end scores with small daily noise (seed 1710)."""
     rng = random.Random(1710)
-    s = _base("Demo learner", ["comm", "soft", "lead", "fin", "crea"], "standard")
+    s = _base("Demo learner", list(AREAS), "standard")
     s.update(streak=30, xp=2140, demo=True, log=copy.deepcopy(DEMO_LOG), rated=list(AREAS))
     for d in range(1, 31):
         t = (d - 1) / 29
@@ -160,6 +202,9 @@ def set_plan(s, a, plan):
         s["plan_history"].setdefault(a, []).append({"day": day(s), "plan": old})
         s["plan_history"][a] = s["plan_history"][a][-10:]
     s["plans"][a] = plan
+    if plan.get("topic"):
+        counts = s.setdefault("topic_counts", {}).setdefault(a, {})
+        counts[plan["topic"]] = counts.get(plan["topic"], 0) + 1
     s["done"][a] = {"read": False, "ex": None}
     s["chats"].pop(a, None)
     adj = s["adjustments"].get(a)

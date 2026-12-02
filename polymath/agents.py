@@ -11,7 +11,7 @@ are used when there is no key, so the app still works in demo mode.
 
 import re
 
-from .areas import AREA, INTENSITY, area_key_for, area_map
+from .areas import AREA, INTENSITY, area_key_for, area_map, topic_kind
 from .scoring import mean, sign
 from . import state as st
 
@@ -54,18 +54,22 @@ CUSTOM_SCHEMAS = {
 }
 
 
-def plan_prompt(s: dict, a: str) -> str:
+def plan_prompt(s: dict, a: str, topic: str | None = None) -> str:
     A = area_map(s)
     d, I = A[a], INTENSITY[s["intensity"]]
     notes = st.recent_notes(s, a, 3)
     others = ", ".join(A[x]["name"] for x in s["selected"] if x != a)
     custom = bool(d.get("custom"))
+    kind = topic_kind(a, topic) if not custom else d["kind"]
     extra = ""
+    if topic:
+        extra += (f"\nToday's topic: {topic}. Every task, the reading included, must be about this topic"
+                  f" within {d['name']}.")
     if custom:
         extra += (f"\nThe learner added this area themselves. Their goal: {d['focus']}." if d.get("focus")
                   else "\nThe learner added this area themselves.")
         extra += " Keep every task specific to this area."
-    if d["kind"] == "comm":
+    if kind == "comm" and not topic:
         extra += (f"\nTake the topic to explain from {d['name']} itself." if custom else
                   f"\nTake the topic to explain from one of the learner's other areas ({others}), so writing practice reinforces them.")
     adj = s["adjustments"].get(a)
@@ -81,7 +85,7 @@ def plan_prompt(s: dict, a: str) -> str:
         f"{'above' if I['offset'] > 0 else 'below'} the learner's level.\n"
         f"Recent activity: {' | '.join(notes) if notes else 'none'}.{extra}\n"
         "The reading teaches one concept: title under 8 words, summary under 45 words, takeaway under 20 words. No links or URLs.\n"
-        f"Return only JSON in this shape:\n{(CUSTOM_SCHEMAS if custom else SCHEMAS)[d['kind']]}"
+        f"Return only JSON in this shape:\n{(CUSTOM_SCHEMAS if (custom or topic) else SCHEMAS)[kind]}"
     )
 
 
@@ -169,10 +173,19 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
     return plan
 
 
-def generate_plan(llm, s: dict, a: str):
-    """Ask the area's agent for a new plan. Returns the plan, or None if the reply was unusable."""
-    j = llm.json(plan_prompt(s, a), tier="fast", max_tokens=1500)
-    return normalize_plan(a, j, area_map(s)[a]["kind"])
+def generate_plan(llm, s: dict, a: str, topic: str | None = None):
+    """Ask the area's agent for a new plan on the next topic in rotation. Returns the plan, or None."""
+    d = area_map(s)[a]
+    if topic is None and not d.get("custom"):
+        topic = st.next_topic(s, a)
+    kind = d["kind"] if d.get("custom") else topic_kind(a, topic)
+    j = llm.json(plan_prompt(s, a, topic), tier="fast", max_tokens=1500)
+    plan = normalize_plan(a, j, kind)
+    if plan:
+        plan["kind"] = kind
+        if topic:
+            plan["topic"] = topic
+    return plan
 
 
 # ---------------------------------------------------------------- grading
@@ -349,9 +362,11 @@ def normalize_puzzle(j):
 
 # ---------------------------------------------------------------- research a person to compare with
 
-PERSON_AREAS = {"comm": "Communication", "soft": "Software (technical and engineering fluency of their era)",
-                "phys": "Physical strength (documented athletic or physically demanding feats)", "lead": "Leadership",
-                "fin": "Financial knowledge", "crea": "Creativity"}
+PERSON_AREAS = {"comm": "Communication (writing, speaking, explaining)",
+                "soft": "Technology (technical and engineering fluency of their era)",
+                "phys": "Fitness (documented athletic or physically demanding feats)",
+                "lead": "People (leadership, teamwork, persuasion)",
+                "fin": "Reasoning (logic, numbers, decisions, money)", "crea": "Creativity"}
 
 
 def person_prompt(name: str, can_search: bool = True, custom: dict | None = None) -> str:
@@ -379,8 +394,8 @@ def person_prompt(name: str, can_search: bool = True, custom: dict | None = None
         "Reply with only this JSON object:\n"
         '{"name":"name as commonly known","years":"birth year–death year, or birth year– if living",'
         '"known_for":"one sentence","ratings":{"Communication":{"score":0,"evidence":"one sentence of evidence"},'
-        '"Software":{"score":0,"evidence":"..."},"Physical strength":{"score":null,"evidence":"..."},'
-        '"Leadership":{"score":0,"evidence":"..."},"Financial knowledge":{"score":0,"evidence":"..."},'
+        '"Technology":{"score":0,"evidence":"..."},"Fitness":{"score":null,"evidence":"..."},'
+        '"People":{"score":0,"evidence":"..."},"Reasoning":{"score":0,"evidence":"..."},'
         '"Creativity":{"score":0,"evidence":"..."}' + extra_json + '},"confidence":"low, medium or high"}'
     )
 
@@ -500,11 +515,39 @@ def memo_prompt(s, a):
     )
 
 
-def council_prompt(s, memos, type_info):
+def review_prompt(s, a, memos):
+    """One coach reads the others' memos and replies to the one or two that matter most for its own area."""
+    A = area_map(s)
+    d = A[a]
+    lines = "\n".join(f"- {A[x]['agent']} ({A[x]['name']}): {memos.get(x, 'no memo')}" for x in s["selected"] if x != a)
+    return (
+        f"You are the {d['agent']} agent ({d['name']}) in Polymath's agent council. Your own memo: {memos.get(a, '')}\n"
+        f"The other coaches wrote:\n{lines}\n"
+        "Reply to the one or two memos that matter most for your area: agree, push back or suggest how you can work "
+        "together, in one or two sentences each, addressed to that coach. Be specific to this learner.\n"
+        f"Use these area names exactly for \"to\": {', '.join(A[x]['name'] for x in s['selected'] if x != a)}.\n"
+        'Return only JSON: {"replies":[{"to":"Area name","text":"..."}]}'
+    )
+
+
+def normalize_replies(j, a, selected, custom=None):
+    out = []
+    for r in ((j or {}).get("replies") or [])[:2] if isinstance(j, dict) else []:
+        if not isinstance(r, dict):
+            continue
+        to = area_key_for(str(r.get("to", "")), custom)
+        text = _s(r.get("text"), 400)
+        if to in selected and to != a and text:
+            out.append({"from": a, "to": to, "text": text})
+    return out
+
+
+def council_prompt(s, memos, type_info, replies=None):
     A = area_map(s)
     names = [A[a]["name"] for a in s["selected"]]
     scores = "; ".join(f"{A[a]['name']} {st.score(s, a):.1f} (start: {st.first_score(s, a):.1f})" for a in s["selected"])
     memo_lines = "\n".join(f"- {A[a]['agent']} ({A[a]['name']}): {memos.get(a, 'no memo')}" for a in s["selected"])
+    reply_lines = "\n".join(f"- {A[r['from']]['agent']} to {A[r['to']]['agent']}: {r['text']}" for r in replies or [])
     type_line = (f"Role-model type (from the two strongest core areas): {type_info['type']['name']} ({type_info['code']}), "
                  f"trajectory {type_info.get('trajectory', {}).get('label', 'unknown')}.\n" if type_info else
                  "Role-model type: none yet (it needs three of the six core areas).\n")
@@ -512,6 +555,7 @@ def council_prompt(s, memos, type_info):
         "You are the orchestrator of Polymath's agent council. Your job is to connect what the specialist agents see "
         "and change next week's training.\n"
         f"Specialist memos:\n{memo_lines}\n"
+        + (f"Replies between the coaches:\n{reply_lines}\n" if replies else "") +
         f"Scores today: {scores}.\n"
         f"{type_line}"
         "1. Find the two most useful connections between areas. For each, give the insight in one or two sentences "
@@ -560,11 +604,21 @@ def run_council(llm, s, type_info, progress=None):
         if progress:
             progress(f"{A[a]['agent']} is writing its memo…")
         memos[a] = llm.text(memo_prompt(s, a), tier="fast", max_tokens=300)
+    replies = []
+    for a in s["selected"]:
+        if progress:
+            progress(f"{A[a]['agent']} is reading the other coaches' memos…")
+        try:
+            replies += normalize_replies(llm.json(review_prompt(s, a, memos), tier="fast", max_tokens=500),
+                                         a, s["selected"], s.get("custom_areas"))
+        except Exception:  # a missing reply shouldn't stop the council
+            pass
     if progress:
-        progress("The orchestrator is reading the memos…")
-    rep = normalize_council(llm.json(council_prompt(s, memos, type_info), tier="main", max_tokens=1800), s["selected"],
-                            s.get("custom_areas"))
-    report = {"day": st.day(s), "memos": memos, **(rep or {"bridges": [], "adjustments": {}, "trajectory": "", "focus": []})}
+        progress("The orchestrator is reading the memos and replies…")
+    rep = normalize_council(llm.json(council_prompt(s, memos, type_info, replies), tier="main", max_tokens=1800),
+                            s["selected"], s.get("custom_areas"))
+    report = {"day": st.day(s), "memos": memos, "replies": replies,
+              **(rep or {"bridges": [], "adjustments": {}, "trajectory": "", "focus": []})}
     s["council"] = report
     for a, text in report["adjustments"].items():
         s["adjustments"][a] = {"text": text, "day": st.day(s), "applied": False}

@@ -69,7 +69,7 @@ def test_type_uses_only_selected_areas():
 
 
 def test_codes():
-    assert code_for("merchant") == "COM·FIN"
+    assert code_for("merchant") == "COM·REA"
     assert code_for("polymath") == "ALL"
 
 
@@ -78,7 +78,7 @@ def test_demo_learner_type_story():
     info = describe(S.today(s)["s"], s["selected"], s["history"])
     assert info["type"]["id"] == "merchant"
     assert info["first_type"]["id"] == "venturer"
-    assert info["full_code"].startswith("COM·FIN-")
+    assert info["full_code"].startswith("COM·REA-")
     assert info["growth_edge"] == "soft"
 
 
@@ -405,3 +405,43 @@ def test_inline_citations_move_to_sources():
                                              "Leadership": 80, "Software": 60}})
     assert "http" not in p["known_for"] and "http" not in p["evidence"]["comm"]
     assert {s["url"] for s in p["sources"]} == {"https://www.sec.gov/Archives/x.pdf#page=22", "https://a.com/x"}
+
+
+
+def test_topic_rotation_follows_weights():
+    from polymath.areas import pick_topic, next_weight
+    weights, counts, seq = {"Python": 3, "SQL": 1}, {}, []
+    for _ in range(8):
+        tp = pick_topic(weights, counts)
+        counts[tp] = counts.get(tp, 0) + 1
+        seq.append(tp)
+    assert seq.count("Python") == 6 and seq.count("SQL") == 2
+    assert [next_weight(w) for w in range(6)] == [1, 2, 3, 4, 5, 0]
+    assert pick_topic({}, {}) is None
+
+
+def test_every_area_has_at_least_ten_topics_and_new_names():
+    from polymath.areas import AREA, TOPICS, topic_kind
+    assert [AREA[a]["name"] for a in AREAS] == ["Communication", "Technology", "Fitness", "People", "Reasoning", "Creativity"]
+    assert all(len(TOPICS[a]) >= 10 and len(set(TOPICS[a])) == len(TOPICS[a]) for a in AREAS)
+    assert topic_kind("phys", "Running") == "practice" and topic_kind("phys", "Strength training") == "phys"
+    assert topic_kind("comm", "Japanese") == "comm"
+
+
+def test_plans_record_their_topic_and_count_it():
+    s = S.new_learner("Y", AREAS, "standard", {}, topics={"soft": {"Python": 2, "SQL and databases": 1}})
+    class Fake:
+        def json(self, prompt, **k):
+            assert "Today's topic: Python" in prompt
+            return {"reading": {"title": "t", "summary": "s", "takeaway": "k"},
+                    "quiz": [{"q": "q", "options": ["a", "b", "c", "d"], "answer": 0, "why": "w"}] * 3}
+    plan = agents.generate_plan(Fake(), s, "soft")
+    assert plan["topic"] == "Python" and plan["kind"] == "quiz"
+    S.set_plan(s, "soft", plan)
+    assert s["topic_counts"]["soft"] == {"Python": 1} and S.next_topic(s, "soft") == "SQL and databases"
+
+
+def test_old_area_names_still_map():
+    from polymath.areas import area_key_for
+    assert area_key_for("Financial knowledge") == "fin" and area_key_for("Software") == "soft"
+    assert area_key_for("Physical strength") == "phys" and area_key_for("Leadership") == "lead"

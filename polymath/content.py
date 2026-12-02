@@ -148,41 +148,53 @@ DEMO_LOG = [
 SAMPLE_COUNCIL = {
     "day": 30,
     "memos": {
-        "fin": "Finance is the strongest area at 70, up 13 since Day 1, with quiz accuracy above 80% outside working "
-               "capital. The Rhetoric coach could use finance topics for writing prompts, since the knowledge is there "
-               "but the explanations run long.",
+        "fin": "Reasoning is the strongest area at 70, up 13 since Day 1, with finance quiz accuracy above 80% outside "
+               "working capital. The Rhetoric coach could use these finance topics for writing prompts, since the "
+               "knowledge is there but the explanations run long.",
         "comm": "Communication rose to 61, but every explanation this week ran 45–65% over the word limit and put the "
-                "main point last. The Finance tutor's topics are good practice material because accuracy is already high.",
-        "soft": "Software is the weakest selected area at 47: git and APIs are solid, data structures are not. The "
+                "main point last. The Reasoning tutor's topics are good practice material because accuracy is already high.",
+        "soft": "Technology is the weakest selected area at 47: git and APIs are solid, data structures are not. The "
                 "Creativity coach could frame data-structure problems as design puzzles.",
-        "lead": "Leadership is up 6 to 49; the learner decides quickly but rarely writes down the team's view. The "
+        "lead": "People is up 6 to 49; the learner decides quickly but rarely writes down the team's view. The "
                 "Rhetoric coach could ask for a two-sentence rationale addressed to the team.",
         "crea": "Creativity reached 57, with originality rising from 0.35 to 0.45 per round. A short idea round before "
-                "each leadership scenario would test whether more options lead to better decisions.",
+                "each People scenario would test whether more options lead to better decisions.",
     },
+    "replies": [
+        {"from": "fin", "to": "comm", "text": "Agreed, and make the writing topics harder than you think: her finance "
+                                              "level supports real company cases, not textbook definitions."},
+        {"from": "comm", "to": "lead", "text": "I can take the two-sentence rationale as one of my writing tasks, so "
+                                               "it is graded against the word limit too."},
+        {"from": "soft", "to": "crea", "text": "Yes to design puzzles, but keep one plain data-structure quiz a week "
+                                               "so I can still measure the gap."},
+        {"from": "lead", "to": "crea", "text": "Run the idea round right before my scenario, not on a separate day; "
+                                               "otherwise we can't tell if more options changed the decision."},
+        {"from": "crea", "to": "soft", "text": "Fair. I'll make every second idea round a data-structure design "
+                                               "puzzle and leave the quizzes to you."},
+    ],
     "bridges": [
-        {"areas": ["Financial knowledge", "Communication"],
+        {"areas": ["Reasoning", "Communication"],
          "insight": "Finance knowledge is ahead of the ability to explain it: quiz accuracy is high, but written "
                     "explanations need about half again as many words as the limit allows.",
          "challenge": "80-word stock pitch: explain one company's competitive advantage and its free-cash-flow trend "
                       "to someone who doesn't invest."},
-        {"areas": ["Leadership", "Creativity"],
+        {"areas": ["People", "Creativity"],
          "insight": "Decisions come fast but from few options, while the idea rounds show 10 options in two minutes "
                     "when asked.",
-         "challenge": "Before the next leadership scenario, list five possible responses in two minutes, then choose "
+         "challenge": "Before the next People scenario, list five possible responses in two minutes, then choose "
                       "one and justify it to the team in two sentences."},
     ],
     "adjustments": {
-        "comm": "Take writing topics from finance concepts the learner already scores well on, and enforce the word limit.",
+        "comm": "Take writing topics from real company cases the learner already scores well on, and enforce the word limit.",
         "soft": "Spend the next three quizzes on data structures before any new topic.",
         "lead": "Ask for a two-sentence rationale addressed to the team after each scenario.",
         "fin": "Hold difficulty steady and reuse each quiz topic as material for the writing task.",
-        "crea": "Frame one idea round per week around a leadership decision.",
+        "crea": "Make every second idea round a data-structure design puzzle.",
     },
-    "trajectory": "The profile is taking an operator-investor shape: finance and communication lead, software trails. "
-                  "Its role-model type is the Merchant, a pattern common in general management and investing roles, "
-                  "and Software at 47 is the gap that most limits it.",
-    "focus": ["Software: two data-structure quizzes before any new topic",
+    "trajectory": "The profile is taking an analyst-communicator shape: reasoning and communication lead, technology "
+                  "trails. Its role-model type is the Merchant, a pattern common in general management and investing "
+                  "roles, and Technology at 47 is the gap that most limits it.",
+    "focus": ["Technology: two data-structure quizzes before any new topic",
               "Communication: stay under the word limit on every task",
-              "Financial knowledge: one maintenance quiz, reused as writing material"],
+              "Reasoning: one maintenance finance quiz, reused as writing material"],
 }

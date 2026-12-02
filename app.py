@@ -6,6 +6,7 @@ Run locally:  streamlit run app.py
 import hashlib
 import html
 import json
+import math
 import os
 import random
 import re
@@ -18,7 +19,8 @@ import streamlit as st
 
 from polymath import agents, auth, store, vault
 from polymath import state as S
-from polymath.areas import (AREA, AREAS, CUSTOM_COLORS, CUSTOM_KINDS, INTENSITY, MAX_CUSTOM, MIN_AREAS, MIN_CORE, all_keys, area_map,
+from polymath.areas import (AREA, AREAS, CUSTOM_COLORS, CUSTOM_KINDS, DEFAULT_WEIGHT, MAX_OWN_TOPICS, TOPICS,
+                            next_weight, INTENSITY, MAX_CUSTOM, MIN_AREAS, MIN_CORE, all_keys, area_map,
                             clean_name, core_of, name_taken, ordered)
 from polymath.content import SAMPLE_COUNCIL, SAMPLE_PUZZLES
 from polymath.llm import PROVIDERS, LLMError, MODEL_FAST, MODEL_MAIN, detect_provider, from_env, make_llm
@@ -490,13 +492,72 @@ def add_area_form(form_key, taken_extra=(), with_rating=False):
 
 LEVELS = [("Just starting", 15), ("A little experience", 30), ("Comfortable", 50), ("Strong", 70), ("Expert", 88)]
 LEVEL_NAME = {v: label for label, v in LEVELS}
-BUBBLE_SIZES = [138, 118, 150, 124, 142, 112, 130, 120, 146, 116, 128]
-OB_MAIN = ["areas", "level", "intensity", "key", "ready"]
+OWN_TOPIC_EXAMPLES = {"comm": "Japanese, Mandarin, podcasting", "soft": "Rust, iOS apps, Excel VBA",
+                      "phys": "rock climbing, tennis, boxing", "lead": "parenting, volunteering, mentoring",
+                      "fin": "chess, real estate, accounting", "crea": "pottery, video editing, cooking"}
+N_AREAS = len(AREAS)
+OB_UNITS = 2 * N_AREAS + 3  # topics per area, level per area, intensity, key, ready
+
+BUBBLE_BASE_CSS = """
+@keyframes pm-float {0%, 100% {transform: translateY(0);} 50% {transform: translateY(-6px);}}
+[class*="st-key-bub-"] {animation: pm-float 6s ease-in-out infinite;}
+[class*="st-key-bub-"] button {border-radius: 50%; border: none; color: #fff; padding: 8px; font-weight: 650;
+    transition: width .25s ease, height .25s ease, opacity .25s ease, box-shadow .25s ease; white-space: normal;}
+[class*="st-key-bub-"] button div, [class*="st-key-bub-"] button p {white-space: normal; overflow: visible;
+    text-overflow: clip; max-width: 100%;}
+[class*="st-key-bub-"] button p {font-size: 13.5px; line-height: 1.15; font-weight: 650; text-align: center;
+    word-break: normal; overflow-wrap: normal; hyphens: auto;}
+[class*="st-key-bub-"] button:hover {filter: brightness(1.07); color: #fff;}
+[class*="st-key-bub-"] button:focus:not(:active) {color: #fff;}
+@media (max-width: 640px) {[class*="st-key-bub-"] {zoom: .78;}}
+[class*="st-key-bub-"][class*="-add"] button {background: transparent !important; color: #2B3A67 !important;
+    border: 2px dashed #9AA1AE !important; opacity: 1 !important; box-shadow: none !important;}
+"""
+
+
+def bubble_css(items):
+    """items: [(widget key, colour, weight)]. A bubble grows with its weight; an unpicked one is small and faded."""
+    rules = [BUBBLE_BASE_CSS]
+    for i, (k, color, w) in enumerate(items):
+        size = 106 + 11 * w
+        rules.append(f".st-key-{k} {{animation-delay: -{(i * 1.3) % 6:.1f}s;}}")
+        rules.append(f".st-key-{k} button, .st-key-{k} button:hover, .st-key-{k} button:focus "
+                     f"{{width:{size}px; height:{size}px; background:{color} !important; opacity:{1 if w else .45}; "
+                     f"box-shadow:{'0 8px 22px rgba(23,28,38,.2)' if w else 'none'};}}")
+    st.markdown("<style>" + "\n".join(rules) + "</style>", unsafe_allow_html=True)
+
+
+def bubble_label(topic, w):
+    return f"{topic} {'●' * w}" if w else topic
+
+
+def mix_text(ws):
+    """How today's tasks split across topics, e.g. 'Python 50% · SQL 25% · Data analysis 25%'."""
+    total = sum(ws.values())
+    return " · ".join(f"{t} {round(100 * w / total)}%" for t, w in sorted(ws.items(), key=lambda x: -x[1])) if total else ""
+
+
+def topic_bubbles(a, names, weights, key_prefix, on_tap, add_key=None):
+    """One area's topic bubbles. on_tap(topic, new_weight) is called when a bubble is tapped."""
+    color = AREA[a]["color"]
+    keys = [f"bub-{key_prefix}-{a}-{i}" for i in range(len(names))]
+    bubble_css([(k, color, weights.get(t, 0)) for k, t in zip(keys, names)] + ([(add_key, color, 0)] if add_key else []))
+    tapped = None
+    with st.container(horizontal=True, horizontal_alignment="center", vertical_alignment="center", gap="small",
+                      key=f"bubbles-{key_prefix}-{a}"):
+        for k, t in zip(keys, names):
+            w = weights.get(t, 0)
+            if st.button(bubble_label(t, w), key=k):
+                tapped = (t, next_weight(w))
+        add = bool(add_key) and st.button("＋ Your own", key=add_key)
+    if tapped:
+        on_tap(*tapped)
+    return add
 
 
 def ob():
-    return ss.setdefault("ob", {"step": "start", "core": [], "custom": [], "levels": {}, "intensity": None, "li": 0,
-                                "draft": {}, "name": ""})
+    return ss.setdefault("ob", {"step": "start", "ti": 0, "li": 0, "topics": {a: {} for a in AREAS},
+                                "own": {a: [] for a in AREAS}, "levels": {}, "intensity": None, "name": ""})
 
 
 def ob_go(step, **kw):
@@ -506,29 +567,14 @@ def ob_go(step, **kw):
     st.rerun()
 
 
-def ob_chosen():
-    """Chosen areas in order: core keys, then the ids of the learner's own areas that are switched on."""
-    o = ob()
-    return [a for a in AREAS if a in o["core"]] + [c["id"] for c in o["custom"] if c["on"]]
-
-
-def ob_info(k):
-    if k in AREA:
-        return AREA[k]
-    c = next(c for c in ob()["custom"] if c["id"] == k)
-    return {"name": c["name"], "agent": f"{c['name']} coach", "color": c["color"],
-            "method": CUSTOM_KINDS[c["kind"]]["method"], "focus": c.get("focus", "")}
-
-
 def ob_css():
-    """App-like screens: no sidebar, a narrow centered column, round bubbles and big option cards."""
-    o = ob()
-    rules = ["""
+    """App-like screens: no sidebar, a narrow centered column and big option cards."""
+    st.markdown("""<style>
 [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"],
 [data-testid="collapsedControl"] {display:none !important;}
-.block-container {max-width: 760px; padding-top: 2.6rem;}
-.pm-q {font-size: 30px; font-weight: 750; line-height: 1.2; margin: 18px 0 6px;}
-.pm-sub {color: #5A6170; font-size: 16px; margin: 0 0 22px;}
+.block-container {max-width: 780px; padding-top: 2.6rem;}
+.pm-q {font-size: 30px; font-weight: 750; line-height: 1.2; margin: 14px 0 6px;}
+.pm-sub {color: #5A6170; font-size: 16px; margin: 0 0 18px;}
 .pm-steps {height: 5px; border-radius: 3px; background: #E3E6DE; overflow: hidden; margin-top: 4px;}
 .pm-steps div {height: 100%; background: #2B3A67; border-radius: 3px; transition: width .35s;}
 [class*="st-key-opt-"] button {width: 100%; min-height: 62px; justify-content: flex-start; text-align: left;
@@ -536,33 +582,8 @@ def ob_css():
 [class*="st-key-opt-"] button:hover {border-color: #2B3A67;}
 [class*="st-key-opt-"] button div {justify-content: flex-start; text-align: left;}
 [class*="st-key-opt-"] button p {font-size: 16px; line-height: 1.35; text-align: left;}
-.st-key-bubbles {padding: 8px 0 18px; min-height: 300px;}
-@keyframes pm-float {0%, 100% {transform: translateY(0);} 50% {transform: translateY(-7px);}}
-[class*="st-key-bub-"] {animation: pm-float 6s ease-in-out infinite;}
-[class*="st-key-bub-"] button {border-radius: 50%; border: none; color: #fff; padding: 10px; font-weight: 650;
-    transition: transform .25s ease, opacity .25s ease, box-shadow .25s ease; white-space: normal;}
-[class*="st-key-bub-"] button div, [class*="st-key-bub-"] button p {white-space: normal; overflow: visible;
-    text-overflow: clip; max-width: 100%;}
-[class*="st-key-bub-"] button p {font-size: 15px; line-height: 1.15; font-weight: 650; text-align: center;}
-[class*="st-key-bub-"] button:hover {filter: brightness(1.07); color: #fff;}
-[class*="st-key-bub-"] button:focus:not(:active) {color: #fff;}
-@media (max-width: 640px) {[class*="st-key-bub-"] {zoom: .72;}}
-.st-key-bub-add button {background: transparent !important; color: #2B3A67 !important; border: 2px dashed #9AA1AE !important;}
-"""]
-    keys = [a for a in AREAS] + [c["id"] for c in o["custom"]]
-    chosen = set(ob_chosen())
-    for i, k in enumerate(keys + ["add"]):
-        size = BUBBLE_SIZES[i % len(BUBBLE_SIZES)]
-        rules.append(f".st-key-bub-{k} {{animation-delay: -{(i * 1.7) % 6:.1f}s;}}")
-        rules.append(f".st-key-bub-{k} button {{width:{size}px; height:{size}px;}}")
-        if k == "add":
-            continue
-        on = k in chosen
-        rules.append(f".st-key-bub-{k} button, .st-key-bub-{k} button:hover, .st-key-bub-{k} button:focus "
-                     f"{{background:{ob_info(k)['color']} !important; "
-                     f"transform: scale({1.14 if on else 0.9}); opacity:{1 if on else 0.74}; "
-                     f"box-shadow:{'0 10px 26px rgba(23,28,38,.22)' if on else 'none'};}}")
-    st.markdown("<style>" + "\n".join(rules) + "</style>", unsafe_allow_html=True)
+[class*="st-key-bubbles-"] {padding: 6px 0 14px; min-height: 260px;}
+</style>""", unsafe_allow_html=True)
 
 
 def ob_header(back=None, progress=None):
@@ -580,20 +601,21 @@ def ob_question(q, sub=""):
                 unsafe_allow_html=True)
 
 
+def ob_kicker(a, i):
+    d = AREA[a]
+    st.markdown(f"<div class='pm-agent' style='--c:{d['color']};margin-top:16px'>{i + 1} of {N_AREAS} · "
+                f"{esc(d['name'])} · {esc(d['agent'])}</div>", unsafe_allow_html=True)
+
+
 def ob_progress(step):
     o = ob()
-    i = OB_MAIN.index(step)
-    if step == "level" and ob_chosen():
-        return (i + o["li"] / len(ob_chosen())) / len(OB_MAIN)
-    return i / len(OB_MAIN)
+    unit = {"topics": o["ti"], "own_topic": o["ti"], "level": N_AREAS + o["li"], "intensity": 2 * N_AREAS,
+            "key": 2 * N_AREAS + 1, "ready": 2 * N_AREAS + 2}[step]
+    return unit / OB_UNITS
 
 
 def ob_first_step():
-    return "areas" if signed_in() else "name"
-
-
-def ob_after_intensity():
-    ob_go("ready" if LIVE else "key")
+    return "topics" if signed_in() else "name"
 
 
 def start_demo():
@@ -640,106 +662,90 @@ def ob_name():
         if not (name or "").strip():
             st.warning("Enter a name.")
         else:
-            ob_go("areas", name=name.strip())
+            ob_go("topics", name=name.strip(), ti=0)
 
 
-def ob_areas():
+def ob_topics():
     o = ob()
-    ob_header(back=(lambda: ob_go("start" if signed_in() else "name")), progress=ob_progress("areas"))
-    who = auth.user()["name"].split()[0] if signed_in() and auth.user()["name"] else o["name"]
-    ob_question(f"What do you want to get better at{', ' + who if who else ''}?",
-                f"Tap at least {MIN_AREAS}. Each one gets its own AI coach.")
-    with st.container(horizontal=True, horizontal_alignment="center", vertical_alignment="center", gap="medium",
-                      key="bubbles"):
-        for a in AREAS:
-            on = a in o["core"]
-            if st.button(("✓ " if on else "") + AREA[a]["name"], key=f"bub-{a}"):
-                o["core"] = [x for x in o["core"] if x != a] if on else o["core"] + [a]
-                st.rerun()
-        for c in o["custom"]:
-            if st.button(("✓ " if c["on"] else "") + c["name"], key=f"bub-{c['id']}"):
-                c["on"] = not c["on"]
-                st.rerun()
-        if len(o["custom"]) < MAX_CUSTOM and st.button("＋ Your own", key="bub-add"):
-            ob_go("own_name", draft={})
-    n = len(ob_chosen())
-    core_n = len(o["core"])
-    if n and core_n < MIN_CORE:
-        st.caption(f"Your role-model type comes from the six built-in areas, so it needs {MIN_CORE} of them. "
-                   "You can add more later.")
-    if st.button(f"Continue · {n} selected" if n else "Continue", key="ob-next", type="primary", width="stretch",
-                 disabled=n < MIN_AREAS):
-        ob_go("level", li=0)
+    a = AREAS[o["ti"]]
+    d = AREA[a]
+    ws = o["topics"].setdefault(a, {})
+
+    def back():
+        if o["ti"] == 0:
+            ob_go("start" if signed_in() else "name")
+        o["ti"] -= 1
+        st.rerun()
+
+    def tap(topic, w):
+        if w:
+            ws[topic] = w
+        else:
+            ws.pop(topic, None)
+        st.rerun()
+
+    ob_header(back=back, progress=ob_progress("topics"))
+    ob_kicker(a, o["ti"])
+    who = (auth.user()["name"] if signed_in() else o["name"]).split()
+    hello = f"Hi {who[0]}. Polymath trains six areas, one coach each. " if o["ti"] == 0 and who else ""
+    ob_question(f"What do you want to work on in {d['name']}?",
+                hello + "Tap a topic to add it. Tap again to make it come up more often, up to five dots; "
+                "one more tap removes it.")
+    names = TOPICS[a] + o["own"][a]
+    add = topic_bubbles(a, names, ws, "ob", tap,
+                        add_key=f"bub-ob-{a}-add" if len(o["own"][a]) < MAX_OWN_TOPICS else None)
+    if add:
+        ob_go("own_topic")
+    st.caption(f"Your mix: {mix_text(ws)}" if ws else "Pick at least one topic.")
+    last = o["ti"] == N_AREAS - 1
+    if st.button("Continue", key="ob-next", type="primary", width="stretch", disabled=not ws):
+        if last:
+            ob_go("level", li=0)
+        o["ti"] += 1
+        st.rerun()
 
 
-def ob_own_name():
+def ob_own_topic():
     o = ob()
-    ob_header(back=lambda: ob_go("areas"))
-    ob_question("What do you want to add?", "A language, an instrument, a sport, public speaking: anything you practise.")
-    name = st.text_input("Area name", max_chars=28, key="ob-own-name", label_visibility="collapsed",
-                         placeholder="e.g. Japanese", value=o["draft"].get("name") or None)
-    if st.button("Continue", key="ob-next", type="primary", width="stretch"):
+    a = AREAS[o["ti"]]
+    d = AREA[a]
+    ob_header(back=lambda: ob_go("topics"), progress=ob_progress("own_topic"))
+    ob_kicker(a, o["ti"])
+    ob_question(f"Add your own {d['name']} topic", f"For example: {OWN_TOPIC_EXAMPLES[a]}.")
+    name = st.text_input("Topic", max_chars=28, key="ob-own-topic", label_visibility="collapsed",
+                         placeholder="e.g. " + OWN_TOPIC_EXAMPLES[a].split(",")[0].strip().capitalize())
+    if st.button("Add topic", key="ob-next", type="primary", width="stretch"):
         nm = clean_name(name or "")
         if not nm:
-            st.warning("Give it a name.")
-        elif name_taken({"custom_areas": {}}, nm, [c["name"] for c in o["custom"]]):
-            st.warning(f"There's already an area called {nm}.")
+            st.warning("Give the topic a name.")
+        elif nm.lower() in {t.lower() for t in TOPICS[a] + o["own"][a]}:
+            st.warning(f"{nm} is already on the list.")
         else:
-            ob_go("own_goal", draft={**o["draft"], "name": nm})
-
-
-def ob_own_goal():
-    o = ob()
-    nm = o["draft"]["name"]
-    ob_header(back=lambda: ob_go("own_name"))
-    ob_question(f"What about {nm} do you want to get better at?", f"Your {nm} coach writes every task around this.")
-    focus = st.text_input("Goal", max_chars=160, key="ob-own-goal", label_visibility="collapsed",
-                          placeholder="e.g. holding a business meeting in Japanese", value=o["draft"].get("focus") or None)
-    c1, c2 = st.columns(2)
-    if c1.button("Skip", key="ob-skip", width="stretch"):
-        ob_go("own_format", draft={**o["draft"], "focus": ""})
-    if c2.button("Continue", key="ob-next", type="primary", width="stretch"):
-        ob_go("own_format", draft={**o["draft"], "focus": (focus or "").strip()})
-
-
-def ob_own_format():
-    o = ob()
-    nm = o["draft"]["name"]
-    ob_header(back=lambda: ob_go("own_goal"))
-    ob_question(f"How do you want to practise {nm}?", "You can't change this later, but you can add the area again.")
-    for k, v in CUSTOM_KINDS.items():
-        if st.button(f"**{v['label']}** — {v['desc']}", key=f"opt-fmt-{k}", width="stretch"):
-            used = {c["color"] for c in o["custom"]}
-            color = next((c for c in CUSTOM_COLORS if c not in used), CUSTOM_COLORS[0])
-            ids = {c["id"] for c in o["custom"]}
-            cid = next(f"own{i}" for i in range(MAX_CUSTOM + 1) if f"own{i}" not in ids)
-            o["custom"].append({"id": cid, "name": nm, "focus": o["draft"].get("focus", ""), "kind": k,
-                                "color": color, "on": True})
-            ob_go("areas", draft={})
+            o["own"][a].append(nm)
+            o["topics"][a][nm] = DEFAULT_WEIGHT
+            ob_go("topics")
 
 
 def ob_level():
     o = ob()
-    chosen = ob_chosen()
-    o["li"] = min(o["li"], len(chosen) - 1)
-    k = chosen[o["li"]]
-    d = ob_info(k)
+    a = AREAS[o["li"]]
+    d = AREA[a]
 
     def back():
         if o["li"] == 0:
-            ob_go("areas")
+            ob_go("topics", ti=N_AREAS - 1)
         o["li"] -= 1
         st.rerun()
 
     ob_header(back=back, progress=ob_progress("level"))
-    st.markdown(f"<div class='pm-agent' style='--c:{d['color']};margin-top:18px'>{o['li'] + 1} of {len(chosen)} · "
-                f"{esc(d['agent'])}</div>", unsafe_allow_html=True)
-    ob_question(f"How would you rate your {d['name']} today?", "Your coach pitches your first tasks at this level.")
-    current = o["levels"].get(k)
+    ob_kicker(a, o["li"])
+    ob_question(f"How would you rate your {d['name']} today?",
+                f"Your {d['agent']} pitches your first tasks at this level.")
+    current = o["levels"].get(a)
     for i, (label, v) in enumerate(LEVELS):
         if st.button(("✓ " if current == v else "") + f"**{label}**", key=f"opt-lvl-{i}", width="stretch"):
-            o["levels"][k] = v
-            if o["li"] + 1 < len(chosen):
+            o["levels"][a] = v
+            if o["li"] + 1 < N_AREAS:
                 o["li"] += 1
                 st.rerun()
             ob_go("intensity")
@@ -747,12 +753,7 @@ def ob_level():
 
 def ob_intensity():
     o = ob()
-
-    def back():
-        o["li"] = len(ob_chosen()) - 1
-        ob_go("level")
-
-    ob_header(back=back, progress=ob_progress("intensity"))
+    ob_header(back=lambda: ob_go("level", li=N_AREAS - 1), progress=ob_progress("intensity"))
     ob_question("How much time can you give each day?", "Change it any time in Setup.")
     for k, v in INTENSITY.items():
         mark = "✓ " if o["intensity"] == k else ""
@@ -761,7 +762,7 @@ def ob_intensity():
         if st.button(f"{mark}**{v['label']}** · about {v['minutes']} min a day — {blurb}", key=f"opt-int-{k}",
                      width="stretch"):
             o["intensity"] = k
-            ob_after_intensity()
+            ob_go("ready" if LIVE else "key")
 
 
 def ob_key():
@@ -811,13 +812,13 @@ def ob_ready():
     name = (auth.user()["name"] if signed_in() else o["name"]) or "there"
     ob_header(back=lambda: ob_go("key" if not LIVE else "intensity"), progress=ob_progress("ready"))
     ob_question(f"You're all set, {name.split()[0]}.", "Meet your coaches.")
-    for k in ob_chosen():
-        d = ob_info(k)
-        level = LEVEL_NAME.get(o["levels"].get(k), "Comfortable")
+    for a in AREAS:
+        d = AREA[a]
+        level = LEVEL_NAME.get(o["levels"].get(a), "Comfortable")
         st.markdown(f"<div class='pm-head' style='--c:{d['color']};margin-bottom:10px'><div>"
-                    f"<div class='pm-agent'>{esc(d['agent'])}</div><div class='pm-area'>{esc(d['name'])}</div>"
-                    f"<div style='color:{MUTED};font-size:14px'>{esc(d['method'])} · starting at {level.lower()}"
-                    + (f" · {esc(d['focus'])}" if d.get("focus") else "") + "</div></div></div>",
+                    f"<div class='pm-agent'>{esc(d['agent'])} · starting at {level.lower()}</div>"
+                    f"<div class='pm-area'>{esc(d['name'])}</div>"
+                    f"<div style='color:{MUTED};font-size:14px'>{esc(mix_text(o['topics'][a]))}</div></div></div>",
                     unsafe_allow_html=True)
     inten = INTENSITY[o["intensity"] or "standard"]
     st.markdown(f"**{inten['label']}**, about {inten['minutes']} minutes a day · "
@@ -825,13 +826,10 @@ def ob_ready():
     if ss.get("ob_from") == "button" and signed_in() and not L.get("demo"):
         st.caption("Starting again replaces the progress saved to your account.")
     if st.button("Start today's training", key="ob-next", type="primary", width="stretch"):
-        core = [a for a in AREAS if a in o["core"]]
-        ratings = {a: o["levels"].get(a, 50) for a in core}
-        custom = [{"name": c["name"], "focus": c.get("focus", ""), "kind": c["kind"],
-                   "rating": o["levels"].get(c["id"], 50)} for c in o["custom"] if c["on"]]
-        learner = S.new_learner(name if name != "there" else "Learner", core, o["intensity"] or "standard",
-                                ratings, custom)
-        prime_plans(learner, list(learner["custom_areas"]))
+        ratings = {a: o["levels"].get(a, 50) for a in AREAS}
+        learner = S.new_learner(name if name != "there" else "Learner", AREAS, o["intensity"] or "standard",
+                                ratings, topics=o["topics"], own_topics=o["own"])
+        prime_plans(learner, list(AREAS))
         ss.learner = learner
         ss.timers = {}
         ss.onboarding = False
@@ -841,17 +839,16 @@ def ob_ready():
         st.rerun()
 
 
-OB_SCREENS = {"start": ob_start, "name": ob_name, "areas": ob_areas, "own_name": ob_own_name,
-              "own_goal": ob_own_goal, "own_format": ob_own_format, "level": ob_level,
-              "intensity": ob_intensity, "key": ob_key, "ready": ob_ready}
+OB_SCREENS = {"start": ob_start, "name": ob_name, "topics": ob_topics, "own_topic": ob_own_topic,
+              "level": ob_level, "intensity": ob_intensity, "key": ob_key, "ready": ob_ready}
 
 
 def onboarding():
     o = ob()
     if o["step"] == "start" and signed_in() and ss.get("ob_from") != "button":
-        o["step"] = "areas"  # signed in with no saved progress: go straight to choosing areas
-    if o["step"] in ("level", "intensity", "key", "ready") and len(ob_chosen()) < MIN_AREAS:
-        o["step"] = "areas"
+        o["step"] = "topics"  # signed in with no saved progress: go straight to choosing topics
+    if o["step"] not in OB_SCREENS:
+        o["step"] = "start"
     ob_css()
     if signed_in() and ss.get("_db_error"):
         st.warning(f"Signed in, but the database can't be reached, so progress won't be saved yet. ({ss._db_error})",
@@ -914,7 +911,7 @@ def finish(a, delta, result):
 def exercise(a, plan, dn, fkey):
     d = A[a]
     res = dn.get("ex")
-    kind = d["kind"]
+    kind = plan.get("kind") or d["kind"]  # a topic can switch the format, e.g. Running uses a practice log
 
     if plan.get("pending"):
         what = "quiz" if kind == "quiz" else "scenario"
@@ -983,7 +980,7 @@ def exercise(a, plan, dn, fkey):
     elif kind == "crea":
         p = plan["prompt"]
         st.markdown("<div class='pm-label'>Mini game · Idea round · 2 min</div>", unsafe_allow_html=True)
-        st.markdown(f"**{esc(p['task'])}** {'Topic' if d.get('custom') else 'Object'}: {esc(p['object'])}.")
+        st.markdown(f"**{esc(p['task'])}** {'Topic' if d.get('custom') or plan.get('topic') else 'Object'}: {esc(p['object'])}.")
         if res:
             c = st.columns(3)
             c[0].metric("Fluency", f"{res['valid']} ideas")
@@ -1138,6 +1135,12 @@ def area_card(a):
     fkey = f"{a}-{S.day(L)}-{len(L['plan_history'].get(a, []))}"
     with st.container(border=True):
         card_header(a)
+        if plan.get("topic"):
+            st.markdown(f"<span class='pm-chip' style='color:{d['color']};border-color:{d['color']}'>Topic · "
+                        f"{esc(plan['topic'])}</span>", unsafe_allow_html=True)
+        elif S.topic_weights(L, a) and a in AREA:
+            st.caption(f"Your topics: {esc(mix_text(S.topic_weights(L, a)))}. "
+                       + ("New tasks from the agent follow this mix." if LIVE else "Add an AI key for tasks on these topics."))
         if plan.get("applied_adjustment"):
             st.info(f"**Council adjustment applied:** {plan['applied_adjustment']}", icon="🔁")
         adj = L["adjustments"].get(a)
@@ -1621,6 +1624,13 @@ def show_report(rep, sample):
             if rep["memos"].get(a):
                 st.markdown(f"<div class='pm-memo' style='--c:{A[a]['color']}'><div class='pm-agent' style='--c:{A[a]['color']}'>"
                             f"{esc(A[a]['agent'])}</div>{esc(rep['memos'][a])}</div>", unsafe_allow_html=True)
+        replies = [r for r in rep.get("replies", []) if r.get("from") in A and r.get("to") in A]
+        if replies:
+            st.markdown("#### Coaches' replies to each other")
+            for r in replies:
+                fa, ta = A[r["from"]], A[r["to"]]
+                st.markdown(f"<div class='pm-memo' style='--c:{fa['color']}'><div class='pm-agent' style='--c:{fa['color']}'>"
+                            f"{esc(fa['agent'])} → {esc(ta['agent'])}</div>{esc(r['text'])}</div>", unsafe_allow_html=True)
         st.markdown("#### Curriculum adjustments")
         adjs = rep.get("adjustments", {})
         if not adjs:
@@ -1646,18 +1656,31 @@ def show_report(rep, sample):
 
 
 with tab_council:
-    st.caption("Each specialist writes a memo from its own data. The orchestrator reads every memo, connects the areas, "
-               "and issues one curriculum adjustment per agent that its next plan must apply.")
-    dot = "digraph { rankdir=LR; node [shape=box style=\"rounded,filled\" fontname=Helvetica fontsize=11 color=\"#D8DCD3\" fillcolor=white];\n"
-    dot += f'orch [label="Orchestrator" fillcolor="{ACCENT}" fontcolor=white color="{ACCENT}"];\n'
-    for i, a in enumerate(L["selected"]):
-        n = f"n{i}"  # area keys can contain characters DOT doesn't allow in node names
+    st.caption("1. Each coach writes a memo from its own data. 2. Each coach reads the others' memos and replies to the "
+               "one or two that matter most for its area. 3. The orchestrator reads the memos and replies, connects the "
+               "areas, and gives every coach one change that its next plan must apply.")
+    cur_rep = L.get("council") or SAMPLE_COUNCIL
+    node = {a: f"n{i}" for i, a in enumerate(L["selected"])}  # area keys can contain characters DOT doesn't allow
+    k = len(node)
+    dot = ('digraph { layout=neato; splines=curved; outputorder=edgesfirst; size="7,4.2"; '
+           'node [shape=box style="rounded,filled" fontname=Helvetica fontsize=12 color="#D8DCD3" fillcolor=white '
+           'margin="0.15,0.06"]; edge [arrowsize=0.6 fontname=Helvetica fontsize=10];\n')
+    dot += f'orch [label="Orchestrator" fillcolor="{ACCENT}" fontcolor=white color="{ACCENT}" pos="0,0!"];\n'
+    for i, (a, n) in enumerate(node.items()):
+        ang = math.pi / 2 - 2 * math.pi * i / max(k, 1)
+        x, y = 3.3 * math.cos(ang), 1.9 * math.sin(ang)
         label = A[a]["agent"].replace('"', "")
-        dot += f'{n} [label="{label}" fontcolor="{A[a]["color"]}" color="{A[a]["color"]}"];\n'
-        dot += f'{n} -> orch [label="memo" fontsize=9 fontcolor="#8A909C" color="#B9BEB4"];\n'
-        dot += f'orch -> {n} [label="adjustment" fontsize=9 fontcolor="#8A909C" color="{A[a]["color"]}" style=dashed];\n'
+        dot += (f'{n} [label="{label}" fontcolor="{A[a]["color"]}" color="{A[a]["color"]}" penwidth=1.6 '
+                f'pos="{x:.2f},{y:.2f}!"];\n')
+        dot += f'{n} -> orch [dir=both color="#C9CDC4" arrowtail=normal];\n'
+    for r in cur_rep.get("replies", []):
+        if r.get("from") in node and r.get("to") in node:
+            c = A[r["from"]]["color"]
+            dot += f'{node[r["from"]]} -> {node[r["to"]]} [color="{c}" penwidth=1.8];\n'
     dot += "}"
-    st.graphviz_chart(dot, width="stretch")
+    st.graphviz_chart(dot, width="content")
+    st.caption("Grey: each coach sends a memo to the orchestrator and gets one change back. "
+               "Coloured: a coach's reply to another coach, in the colour of the coach who wrote it.")
 
     if st.button("Convene the council", type="primary", disabled=not LIVE,
                  help=None if LIVE else "Paste an API key in the sidebar to run the agents"):
@@ -1693,21 +1716,52 @@ with tab_council:
 
 # ------------------------------------------------------------------ Setup
 
-def setup_areas():
-    st.markdown("#### Areas you train")
-    opts = all_keys(L)
-    sel = st.multiselect("Areas to train", opts, default=L["selected"],
-                         format_func=lambda a: A[a]["name"] + (" (yours)" if A[a].get("custom") else ""),
-                         help=f"Each area gets its own agent. Keep at least {MIN_AREAS} so your profile has a shape.")
-    if sel != L["selected"]:
-        if len(sel) < MIN_AREAS:
-            st.warning(f"Keep at least {MIN_AREAS} areas.")
+def setup_topics(a):
+    """Topic bubbles for one area in Setup; changes save straight away."""
+    ws = S.topic_weights(L, a)
+
+    def tap(topic, w):
+        if not w and len(ws) == 1 and topic in ws:
+            ss._topic_warn = a
         else:
-            L["selected"] = ordered(L, sel)
+            S.set_topic_weight(L, a, topic, w)
+            persist()
+        st.rerun()
+
+    names = TOPICS[a] + L["own_topics"].get(a, [])
+    topic_bubbles(a, names, ws, "s", tap)
+    if ss.get("_topic_warn") == a:
+        st.warning("Keep at least one topic in each area.")
+        ss._topic_warn = None
+    st.caption(f"Your mix: {mix_text(ws)}" if ws else "No topics yet.")
+    if len(L["own_topics"].get(a, [])) < MAX_OWN_TOPICS:
+        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+        nm = c1.text_input(f"Add your own {AREA[a]['name']} topic", max_chars=28, key=f"own-topic-{a}",
+                           placeholder="e.g. " + OWN_TOPIC_EXAMPLES[a].split(",")[0].strip().capitalize())
+        if c2.button("Add", key=f"own-topic-add-{a}", width="stretch"):
+            name = clean_name(nm or "")
+            if not name:
+                st.warning("Give the topic a name.")
+            elif name.lower() in {t.lower() for t in names}:
+                st.warning(f"{name} is already on the list.")
+            else:
+                S.add_own_topic(L, a, name)
+                persist()
+                st.rerun()
+
+
+def setup_areas():
+    st.markdown("#### Topics in each area")
+    st.caption("Every learner trains the same six areas. Tap a topic to add it; tap again to make it come up more often "
+               "(up to five dots); one more tap removes it. New tasks from each agent follow your mix.")
+    missing = [a for a in AREAS if a not in L["selected"]]
+    if missing:
+        st.info("Polymath now trains all six areas. You're not training "
+                + ", ".join(AREA[a]["name"] for a in missing) + " yet.", icon="ℹ️")
+        if st.button("Train all six areas"):
+            L["selected"] = ordered(L, L["selected"] + missing)
             persist()
             st.rerun()
-    if not HAS_TYPE:
-        st.caption(f"Your role-model type needs at least {MIN_CORE} of the six core areas; you train {len(CORE_SEL)}.")
     for a in [a for a in L["selected"] if a not in L["rated"]]:
         with st.form(f"rate-{a}"):
             v = st.slider(f"Where are you now in {A[a]['name']}?", 0, 100, 50, key=f"start-{a}",
@@ -1717,41 +1771,27 @@ def setup_areas():
                 S.set_start_level(L, a, v)
                 persist()
                 st.rerun()
+    pick = st.segmented_control("Area", AREAS, format_func=lambda a: AREA[a]["name"], default=AREAS[0],
+                                key="setup-area", label_visibility="collapsed") or AREAS[0]
+    setup_topics(pick)
 
-    st.markdown("#### Your own areas")
     custom = L["custom_areas"]
-    if not custom:
-        st.caption("Add anything you want to train: a language, an instrument, a sport, public speaking. "
-                   "Its coach writes tasks for exactly what you name.")
-    for k, info in list(custom.items()):
-        with st.container(border=True):
-            r1, r2 = st.columns([5, 1.2])
-            r1.markdown(f"<span style='color:{info['color']}'>●</span> **{esc(info['name'])}** · "
-                        f"{CUSTOM_KINDS[info['kind']]['label']} · {S.score(L, k):.1f} · added Day {info['added_day']}"
-                        + ("" if k in L["selected"] else " · not training") +
-                        (f"<br><span style='color:{MUTED};font-size:14px'>{esc(info['focus'])}</span>" if info.get("focus") else ""),
-                        unsafe_allow_html=True)
-            with r2.popover("Delete", width="stretch"):
-                st.write(f"Delete **{esc(info['name'])}** with its scores, tasks and log? This can't be undone.")
-                left = len([a for a in L["selected"] if a != k])
-                if left < MIN_AREAS:
-                    st.caption(f"Select another area first: you need at least {MIN_AREAS}.")
-                if st.button(f"Delete {info['name']}", key=f"del-{k}", type="primary", disabled=left < MIN_AREAS):
-                    S.remove_custom_area(L, k)
-                    persist()
-                    flash(f"Deleted {info['name']}.", "ok")
-                    st.rerun()
-    if len(custom) < MAX_CUSTOM:
-        with st.expander("Add an area", expanded=not custom):
-            new = add_area_form("setup_add", with_rating=True)
-        if new:  # outside the expander: the status box that shows the agents working can't sit inside one
-            k = S.add_custom_area(L, new["name"], new["focus"], new["kind"], new["rating"])
-            prime_plans(L, [k])
-            persist()
-            flash(f"Added {new['name']}. Its coach is on the Today tab.", "ok")
-            st.rerun()
-    else:
-        st.caption(f"You have the maximum of {MAX_CUSTOM} areas of your own. Delete one to add another.")
+    if custom:  # areas added in an earlier version of the app
+        st.markdown("#### Areas you added earlier")
+        st.caption("Polymath now uses topics inside the six areas instead. You can keep training these or delete them.")
+        for k, info in list(custom.items()):
+            with st.container(border=True):
+                r1, r2 = st.columns([5, 1.2])
+                r1.markdown(f"<span style='color:{info['color']}'>●</span> **{esc(info['name'])}** · "
+                            f"{CUSTOM_KINDS[info['kind']]['label']} · {S.score(L, k):.1f} · added Day {info['added_day']}",
+                            unsafe_allow_html=True)
+                with r2.popover("Delete", width="stretch"):
+                    st.write(f"Delete **{esc(info['name'])}** with its scores, tasks and log? This can't be undone.")
+                    if st.button(f"Delete {info['name']}", key=f"del-{k}", type="primary"):
+                        S.remove_custom_area(L, k)
+                        persist()
+                        flash(f"Deleted {info['name']}.", "ok")
+                        st.rerun()
 
 
 with tab_setup:
