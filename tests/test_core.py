@@ -519,3 +519,19 @@ def test_sample_plans_have_longer_notes_and_links():
         r = p["reading"]
         assert len(r["body"].split()) >= 70 and r["links"]
         assert agents.normalize_links(r["links"]) == r["links"]
+
+
+def test_article_prompt_matches_level_and_intensity():
+    s = S.demo_learner()
+    s["intensity"] = "light"
+    s["history"][-1]["s"]["soft"] = 20
+    pr = agents.articles_prompt(s, "soft", s["plans"]["soft"])
+    assert "level is beginner" in pr and "no background" in pr and "under about 10 minutes" in pr
+    s["history"][-1]["s"]["soft"] = 80
+    s["intensity"] = "intense"
+    pr = agents.articles_prompt(s, "soft", s["plans"]["soft"])
+    assert "level is advanced" in pr and "not introductions" in pr and "in-depth reads are fine" in pr
+    links = agents.normalize_links([{"title": "x", "url": "https://a.org/x", "level": "Advanced", "minutes": "12",
+                                     "why": "Goes deeper."}])
+    assert links[0] == {"title": "x", "source": "a.org", "url": "https://a.org/x", "why": "Goes deeper.",
+                        "level": "advanced", "minutes": 12}

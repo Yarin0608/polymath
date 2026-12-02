@@ -63,9 +63,11 @@ class FakeLLM:
 
     def research(self, prompt, **k):
         self.calls.append(prompt)
-        if "go deeper" in prompt:
-            return (json.dumps({"links": [{"title": "Found article", "source": "Example", "url": "https://example.com/found"},
-                                          {"title": "Dead page", "source": "Example", "url": "https://example.com/404"}]}), [])
+        if "picked for them" in prompt:
+            return (json.dumps({"links": [{"title": "Found article", "source": "Example", "url": "https://example.com/found",
+                                           "level": "Intermediate", "minutes": 8, "why": "Shows the idea with worked examples."},
+                                          {"title": "Dead page", "source": "Example", "url": "https://example.com/404"}]}),
+                    [{"url": "https://example.com/found", "title": "Found article"}])
         return (json.dumps({"name": "Lisa Su", "years": "1969–", "known_for": "CEO of AMD.",
                             "ratings": {"Communication": {"score": 70, "evidence": "Gives clear product keynotes."},
                                         "Technology": {"score": 92, "evidence": "Semiconductor device engineer by training."},
@@ -591,11 +593,32 @@ def test_reading_shows_longer_note_links_and_web_search(monkeypatch):
     html_ = " ".join(m.value for m in at.markdown)
     assert "Put the conclusion and the request in the first two sentences" in html_   # longer note
     assert "hbr.org/2016/11/how-to-write-email-with-military-precision" in html_          # stored link
-    assert "Search the web for" in html_ and "google.com/search?q=" in html_
-    btn = [b for b in at.button if b.label == "Find more articles with web search"][0]
+    assert "Search the web for" not in html_          # only a fallback when there are no articles
+    btn = [b for b in at.button if b.label == "Find articles for my level"][0]
+    area = btn.key.split("-")[1]
     btn.click()
     run(at)
-    links = at.session_state["learner"]["plans"][btn.key.split("-")[1]]["reading"]["links"]
-    urls = [x["url"] for x in links]
-    assert "https://example.com/found" in urls and "https://example.com/404" not in urls
+    r = at.session_state["learner"]["plans"][area]["reading"]
+    assert [x["url"] for x in r["links"]] == ["https://example.com/found"] and r["searched"]
+    assert r["links"][0]["level"] == "intermediate" and r["links"][0]["why"]
+    html_ = " ".join(m.value for m in at.markdown)
+    assert "Picked for you" in html_ and "Shows the idea with worked examples." in html_ and "~8 min" in html_
     assert not [b for b in at.button if b.key == btn.key]   # searched once per note
+
+
+def test_new_plans_come_with_articles_for_the_learners_level(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    fake = FakeLLM()
+    fake.can_search = True
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: fake)
+    monkeypatch.setattr(agents, "link_status", lambda url, timeout=4.0: 404 if url.endswith("404") else 200)
+    at = run(new_app())
+    [b for b in at.button if b.label == "Generate today's plan with agents"][0].click()
+    run(at)
+    L = at.session_state["learner"]
+    searches = [c for c in fake.calls if "picked for them" in c]
+    assert len(searches) == len(L["selected"])
+    assert any("advanced" in c or "intermediate" in c or "beginner" in c for c in searches)
+    for a in L["selected"]:
+        r = L["plans"][a]["reading"]
+        assert r["searched"] and r["links"][0]["url"] == "https://example.com/found"

@@ -69,7 +69,20 @@ def normalize_links(items, n=3) -> list:
         seen.add(url)
         title = _s(x.get("title"), 140) or re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
         source = _s(x.get("source"), 60) or re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
-        out.append({"title": title, "source": source, "url": url})
+        item = {"title": title, "source": source, "url": url}
+        why = _s(x.get("why"), 240)
+        level = (_s(x.get("level"), 20) or "").lower()
+        if why:
+            item["why"] = why
+        if level in ("beginner", "intermediate", "advanced"):
+            item["level"] = level
+        try:
+            mins = int(round(float(x.get("minutes"))))
+            if 1 <= mins <= 120:
+                item["minutes"] = mins
+        except (TypeError, ValueError):
+            pass
+        out.append(item)
         if len(out) == n:
             break
     return out
@@ -114,29 +127,54 @@ def search_link(title: str, topic: str | None = None) -> str:
     return "https://www.google.com/search?q=" + quote_plus(" ".join(x for x in (title, topic) if x))
 
 
-def articles_prompt(reading: dict, area: str, topic: str | None) -> str:
+def level_for(score: float) -> str:
+    return "beginner" if score < 35 else "intermediate" if score < 65 else "advanced"
+
+
+ARTICLE_TIME = {"light": "under about 10 minutes each", "standard": "under about 20 minutes each",
+                "intense": "longer, in-depth reads are fine"}
+ARTICLE_LEVEL = {
+    "beginner": "introductions that assume no background, explain terms and use plain examples",
+    "intermediate": "practical guides that assume the basics and show how to apply them",
+    "advanced": "in-depth pieces with nuance, trade-offs or evidence, not introductions",
+}
+
+
+def articles_prompt(s: dict, a: str, plan: dict) -> str:
+    """Ask the area's agent to search the web and pick articles that fit this learner."""
+    d, r, topic = area_map(s)[a], plan["reading"], plan.get("topic")
+    score = st.score(s, a)
+    level = level_for(score)
+    goal = f" The learner's goal in this area: {d['focus']}." if d.get("focus") else ""
     return (
-        "Find two or three good articles for a learner who just read a short note and wants to go deeper.\n"
-        f"Area: {area}." + (f" Topic: {topic}." if topic else "") + "\n"
-        f"Note title: {reading['title']}\nNote: {reading['summary']}\n"
-        "Use web search. Prefer clear, practical articles from reputable sources; no paywalled or sign-in pages if "
-        "you can avoid them. Only include pages you actually found in your search results.\n"
-        'Reply with only JSON: {"links":[{"title":"...","source":"site or publication","url":"https://..."}]}'
+        f"You are the {d['agent']} agent in Polymath. Your learner just read today's note and needs further reading "
+        "picked for them, not a list of search results.\n"
+        f"Area: {d['name']}." + (f" Today's topic: {topic}." if topic else "") + goal + "\n"
+        f"Today's note: {r['title']}. {r['summary']}\n"
+        f"Learner: score {score:.0f}/100, so their level is {level}. Pick {ARTICLE_LEVEL[level]}. "
+        f"Intensity: {s['intensity']}, so reading time {ARTICLE_TIME.get(s['intensity'], ARTICLE_TIME['standard'])}.\n"
+        "Use web search, open the most promising results, and choose the two or three best articles on exactly "
+        "this concept for this learner. Prefer reputable sources; avoid paywalls, sign-up walls, videos, forums, "
+        "listicles and product pages. Only include pages you actually found.\n"
+        "For each, say in one sentence why it fits this learner (level, what it adds beyond the note).\n"
+        'Reply with only JSON: {"links":[{"title":"...","source":"site or publication","url":"https://...",'
+        '"level":"beginner, intermediate or advanced","minutes":5,"why":"one sentence"}]}'
     )
 
 
-def find_articles(llm, s: dict, a: str) -> list:
-    """Web-searched further reading for an area's current note. Returns checked links (may be empty)."""
+def find_articles(llm, s: dict, a: str, plan: dict | None = None) -> list:
+    """Articles the agent found with web search and judged right for the learner. Every link is checked."""
     from .llm import parse_json
-    plan = s["plans"][a]
-    text, sources = llm.research(articles_prompt(plan["reading"], area_map(s)[a]["name"], plan.get("topic")),
-                                 max_searches=3, max_tokens=1500)
+    plan = plan or s["plans"][a]
+    text, sources = llm.research(articles_prompt(s, a, plan), max_searches=4, max_tokens=2000)
     try:
         links = normalize_links(parse_json(text).get("links"))
     except Exception:
         links = []
-    if not links:
-        links = normalize_links(sources)
+    found_urls = {clean_url(x.get("url", "")) for x in sources or []}
+    if found_urls:
+        # Prefer pages the search actually returned; a URL the model wrote from memory is checked below anyway.
+        links.sort(key=lambda x: x["url"] not in found_urls)
     return check_links(links)
 
 
@@ -173,7 +211,8 @@ def plan_prompt(s: dict, a: str, topic: str | None = None) -> str:
         "The reading teaches one concept. title: under 8 words. summary: under 45 words, the core idea. body: 120-200 "
         "words in two or three short paragraphs separated by a blank line, with a concrete example and how to apply it; "
         "it must add to the summary, not repeat it. takeaway: under 20 words. No URLs inside these fields.\n"
-        "links: two or three articles a learner could read next on exactly this concept. Only give pages you are sure "
+        f"links: two or three articles this learner ({level_for(st.score(s, a))}) could read next on exactly this "
+        "concept, each with one sentence on why it fits them. Only give pages you are sure "
         "exist at that exact URL, preferably stable, well-known pages (Wikipedia, official documentation, Harvard "
         "Business Review, university or government sites, major publications). Never guess or build a URL; give "
         "fewer links rather than one you are unsure of.\n"
@@ -271,15 +310,28 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
     return plan
 
 
-def generate_plan(llm, s: dict, a: str, topic: str | None = None):
-    """Ask the area's agent for a new plan on the next topic in rotation. Returns the plan, or None."""
+def generate_plan(llm, s: dict, a: str, topic: str | None = None, articles: bool = True):
+    """Ask the area's agent for a new plan on the next topic in rotation. Returns the plan, or None.
+
+    With a provider that can search the web, the agent then searches for further reading picked for the
+    learner's level and intensity; otherwise the links it suggested while planning are kept if they open."""
     d = area_map(s)[a]
     if topic is None and not d.get("custom"):
         topic = st.next_topic(s, a)
     kind = d["kind"] if d.get("custom") else topic_kind(a, topic)
     j = llm.json(plan_prompt(s, a, topic), tier="fast", max_tokens=2400)
     plan = normalize_plan(a, j, kind)
-    if plan and plan["reading"].get("links"):
+    if plan and articles and getattr(llm, "can_search", False):
+        if topic:
+            plan["topic"] = topic
+        try:
+            found = find_articles(llm, s, a, plan)
+        except Exception:
+            found = []
+        if found:
+            plan["reading"]["links"] = found
+            plan["reading"]["searched"] = True
+    if plan and plan["reading"].get("links") and not plan["reading"].get("searched"):
         plan["reading"]["links"] = check_links(plan["reading"]["links"])
     if plan:
         plan["kind"] = kind

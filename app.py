@@ -463,24 +463,31 @@ with st.sidebar:
 
 # ------------------------------------------------------------------ first run: choose areas
 
+def plan_areas(learner, keys):
+    """Run the area agents at the same time (each plans, then searches for reading). Returns {area: plan or error}."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(k):
+        try:
+            return agents.generate_plan(llm, learner, k)
+        except Exception as e:  # reported per area by the caller
+            return e
+
+    with ThreadPoolExecutor(max_workers=min(3, len(keys)) or 1) as pool:
+        return dict(zip(keys, pool.map(one, keys)))
+
+
 def prime_plans(learner, keys):
     """Ask the agents for real tasks in areas the learner just added; starter tasks stay if that fails."""
     if not LIVE or not keys:
         return
     A_ = area_map(learner)
-    with st.status("Your new coaches are writing today's tasks…", expanded=False) as status:
-        for k in keys:
-            st.write(f"{A_[k]['agent']}…")
-            try:
-                new = agents.generate_plan(llm, learner, k)
-            except LLMError as e:
-                st.error(str(e))
-                if e.kind in ("auth", "rate"):
-                    break
-                continue
-            except Exception:
-                continue
-            if new:
+    with st.status("Your coaches are writing today's tasks and picking articles for your level…",
+                   expanded=False) as status:
+        for k, new in plan_areas(learner, keys).items():
+            if isinstance(new, LLMError):
+                st.error(str(new))
+            elif isinstance(new, dict):
                 S.set_plan(learner, k, new)
                 learner["plan_history"][k] = []  # the starter tasks aren't worth a before/after
         status.update(label="Today's tasks are ready.", state="complete")
@@ -1156,27 +1163,36 @@ def reading_block(a, plan, dn, fkey):
                 f"<b>{esc(r['title'])}</b><br>{esc(r['summary'])}{paras}"
                 f"<div class='pm-take' style='--c:{d['color']}'>{esc(r['takeaway'])}</div>", unsafe_allow_html=True)
     links = r.get("links") or []
-    items = "".join(f"<li><a href='{esc(x['url'])}' target='_blank' rel='noopener'>{esc(x['title'])}</a>"
-                    f" <span style='color:{MUTED}'>· {esc(x['source'])}</span></li>" for x in links)
-    items += (f"<li><a href='{esc(agents.search_link(r['title'], plan.get('topic')))}' target='_blank' "
-              f"rel='noopener'>Search the web for “{esc(r['title'])}”</a></li>")
-    st.markdown(f"<div class='pm-label' style='margin-top:12px'>Read further</div>"
+    items = ""
+    for x in links:
+        meta = " · ".join(filter(None, [x["source"], (x.get("level") or "").capitalize(),
+                                        f"~{x['minutes']} min" if x.get("minutes") else ""]))
+        items += (f"<li style='margin-bottom:6px'><a href='{esc(x['url'])}' target='_blank' rel='noopener'>"
+                  f"{esc(x['title'])}</a> <span style='color:{MUTED}'>· {esc(meta)}</span>"
+                  + (f"<br><span style='color:{MUTED};font-size:0.9em'>{esc(x['why'])}</span>" if x.get("why") else "")
+                  + "</li>")
+    if not links:
+        items = (f"<li><a href='{esc(agents.search_link(r['title'], plan.get('topic')))}' target='_blank' "
+                 f"rel='noopener'>Search the web for “{esc(r['title'])}”</a></li>")
+    label = (f"Picked for you · {agents.level_for(S.score(L, a))} level" if r.get("searched") else "Read further")
+    st.markdown(f"<div class='pm-label' style='margin-top:12px'>{label}</div>"
                 f"<ul style='margin:4px 0 0;padding-left:18px'>{items}</ul>", unsafe_allow_html=True)
     if LIVE and getattr(llm, "can_search", False) and not r.get("searched"):
-        if st.button("Find more articles with web search", key=f"articles-{fkey}", icon=":material/travel_explore:",
-                     type="tertiary", help="The agent searches the web for articles on this note. Billed to your key."):
-            with st.spinner("Searching for articles…"):
+        if st.button("Find articles for my level", key=f"articles-{fkey}", icon=":material/travel_explore:",
+                     type="tertiary", help="The agent searches the web and picks articles that fit your level and "
+                                           "intensity. New plans do this automatically. Billed to your key."):
+            with st.spinner(f"The {d['agent']} is searching and reading articles…"):
                 try:
                     found = agents.find_articles(llm, L, a)
                 except Exception as e:
                     llm_error(e)
                     return
-            known = {x["url"] for x in links}
-            r["links"] = links + [x for x in found if x["url"] not in known]
-            r["searched"] = True
+            if found:
+                r["links"] = found
+                r["searched"] = True
             persist()
-            flash(f"Found {len([x for x in found if x['url'] not in known])} more articles." if found
-                  else "The search didn't find articles that could be opened. Try the web search link.",
+            flash(f"The {d['agent']} picked {len(found)} articles for you." if found
+                  else "The search didn't find articles that could be opened. Try again later.",
                   "ok" if found else "info")
             st.rerun()
 
@@ -1293,19 +1309,17 @@ with tab_today:
     if b1.button("Generate today's plan with agents", type="primary", disabled=not LIVE, width="stretch",
                  help=None if LIVE else "Paste an API key in the sidebar to run the agents"):
         ok = 0
-        with st.status("Agents are planning…", expanded=True) as status:
-            for a in L["selected"]:
-                st.write(f"{A[a]['agent']}…")
-                try:
-                    new = agents.generate_plan(llm, L, a)
-                except LLMError as e:
-                    st.error(str(e))
-                    if e.kind in ("auth", "rate"):
-                        break
-                    continue
-                if new:
+        with st.status("Agents are planning and picking articles for your level…", expanded=True) as status:
+            errors = set()
+            for a, new in plan_areas(L, list(L["selected"])).items():
+                if isinstance(new, LLMError):
+                    if str(new) not in errors:
+                        st.error(str(new))
+                    errors.add(str(new))
+                elif isinstance(new, dict):
                     S.set_plan(L, a, new)
                     ok += 1
+                    st.write(f"{A[a]['agent']} ✓")
             status.update(label=f"{ok} agent{'s' if ok != 1 else ''} set new tasks.", state="complete")
         persist()
         st.rerun()
