@@ -1446,7 +1446,7 @@ with tab_compare:
                         f"<h2 style='font-size:26px'>{esc(P['name'])}</h2>"
                         f"<div class='pm-code'>{esc(P['years'])}"
                         + (f" · {esc(ptype['name'])} · {esc(code_for(ptype['id']))}" if ptype else "") +
-                        f"</div><p style='margin:8px 0 0'>{esc(P['known_for'])}</p></div>", unsafe_allow_html=True)
+                        f"</div><p style='margin:8px 0 0'>{esc(agents.strip_links(P['known_for'])[0])}</p></div>", unsafe_allow_html=True)
             ahead = [A[a]["short"] for a in cmp_["ahead"]]
             summary = (f"Your shape matches {P['name']}'s at **{cmp_['shape_pct']}%**. You're closest in "
                        f"**{A[cmp_['closest']]['name']}** and furthest behind in **{A[cmp_['biggest']]['name']}** "
@@ -1459,7 +1459,7 @@ with tab_compare:
             if cmp_["gaps"][big] > 0 and big in L["selected"]:
                 if st.button(f"Ask the {A[big]['agent']} to close the {A[big]['short']} gap", width="stretch",
                              help="Sets a curriculum adjustment that the agent's next plan must apply."):
-                    ev = P["evidence"].get(big) or P["known_for"]
+                    ev = agents.strip_links(P["evidence"].get(big) or P["known_for"])[0]
                     L["adjustments"][big] = {
                         "text": f"Help the learner close the gap with {P['name']} in {A[big]['name']} "
                                 f"({P['v'][big]} vs {you[big]:.0f}); build the skills behind this: {ev}",
@@ -1476,16 +1476,24 @@ with tab_compare:
                    "You": f"{you[a]:.1f}" if mine else "not trained",
                    "Gap": f"{them - you[a]:+.1f}" if (them is not None and mine) else "–"}
             if P.get("custom"):
-                row["Evidence"] = (P["evidence"].get(a) or ("No public evidence to rate" if them is None else "–")
+                row["Evidence"] = (agents.strip_links(P["evidence"].get(a))[0] or ("No public evidence to rate" if them is None else "–")
                                    if a in P["v"] else "Not rated: you added this area after the research")
             rows.append(row)
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
                      column_config={"Gap": st.column_config.TextColumn(help="Their score minus yours"),
                                     "Evidence": st.column_config.TextColumn(width="large")})
-        if P.get("sources"):
+        if P.get("sources") or "http" in P["known_for"] + " ".join(P["evidence"].values()):
             st.markdown("**Sources the research agent used**")
-            for src_ in P["sources"]:
-                st.markdown(f"- [{esc(src_['title'])}]({src_['url']})")
+            seen_ = set()
+            links_ = list(P["sources"]) + [x for t in [P["known_for"], *P["evidence"].values()]
+                                            for x in agents.strip_links(t)[1]]  # older records kept links inline
+            for src_ in links_:
+                url_ = agents.clean_url(src_.get("url", ""))
+                if not url_ or url_ in seen_:
+                    continue
+                seen_.add(url_)
+                title_ = src_.get("title") or re.sub(r"^https?://(www\.)?", "", url_).split("/")[0]
+                st.markdown(f"- [{esc(title_)}]({url_})")
     if P.get("custom"):
         missing = [A[a]["name"] for a in L["selected"] if A[a].get("custom") and a not in P["v"]]
         if missing and LIVE and st.button(f"Research {P['name']} again to rate {', '.join(missing)}"):

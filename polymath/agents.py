@@ -389,6 +389,39 @@ class PersonError(Exception):
     pass
 
 
+MD_LINK = re.compile(r"\(?\[([^\]]+)\]\((https?://[^)\s]+)\)\)?")
+BARE_URL = re.compile(r"\(?https?://[^\s)]+\)?")
+
+
+def clean_url(url: str) -> str:
+    """Drop tracking parameters such as utm_source=openai that some providers add to citations."""
+    url = re.sub(r"([?&])utm_[a-z]+=[^&#]*&?", r"\1", url)
+    url = re.sub(r"[?&]+(#|$)", r"\1", url)
+    return url
+
+
+def strip_links(text: str):
+    """Plain text without inline citations, plus the links that were in it.
+
+    Some providers write citations into the text as Markdown, e.g. "([sec.gov](https://...))". The cards
+    show plain text, so the links move to the sources list instead."""
+    found = []
+
+    def keep(m):
+        found.append({"title": m.group(1), "url": clean_url(m.group(2))})
+        return ""
+
+    text = MD_LINK.sub(keep, text or "")
+
+    def keep_bare(m):
+        found.append({"title": "", "url": clean_url(m.group(0).strip("()"))})
+        return ""
+
+    text = BARE_URL.sub(keep_bare, text)
+    text = re.sub(r"\s+([.,;:])", r"\1", " ".join(text.split()))
+    return text.strip(), found
+
+
 def normalize_person(j, sources=None, day=None, custom=None):
     """Validate a researched profile. Raises PersonError with a readable reason if it can't be used."""
     if not isinstance(j, dict):
@@ -410,17 +443,33 @@ def normalize_person(j, sources=None, day=None, custom=None):
             v[k] = None if score is None else max(0, min(100, int(round(float(score)))))
         except (TypeError, ValueError):
             v[k] = None
-        evidence[k] = _s(item.get("evidence"), 300) or ""
+        evidence[k] = _s(item.get("evidence"), 900) or ""
     for a in list(AREA) + list(custom or {}):
         v.setdefault(a, None)
         evidence.setdefault(a, "")
     if sum(x is not None for x in v.values()) < 3:
         raise PersonError("There wasn't enough public evidence to rate at least three areas.")
     conf = (_s(j.get("confidence"), 10) or "medium").lower()
-    return {"id": "p-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"), "name": name,
-            "years": _s(j.get("years"), 30) or "", "known_for": _s(j.get("known_for"), 300) or "",
-            "v": v, "evidence": evidence, "confidence": conf if conf in ("low", "medium", "high") else "medium",
-            "sources": (sources or [])[:8], "researched_day": day, "custom": True}
+    p = {"id": "p-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"), "name": name,
+         "years": _s(j.get("years"), 30) or "", "known_for": _s(j.get("known_for"), 900) or "",
+         "v": v, "evidence": evidence, "confidence": conf if conf in ("low", "medium", "high") else "medium",
+         "sources": (sources or [])[:8], "researched_day": day, "custom": True}
+    found = []
+    p["known_for"], links = strip_links(p["known_for"])
+    p["known_for"] = p["known_for"][:300]
+    found += links
+    for a in p["evidence"]:
+        p["evidence"][a], links = strip_links(p["evidence"][a])
+        p["evidence"][a] = p["evidence"][a][:300]
+        found += links
+    seen = {clean_url(x.get("url", "")) for x in p["sources"]}
+    p["sources"] = [{**x, "url": clean_url(x.get("url", ""))} for x in p["sources"]]
+    for x in found:
+        if x["url"] not in seen:
+            seen.add(x["url"])
+            p["sources"].append(x)
+    p["sources"] = p["sources"][:10]
+    return p
 
 
 def research_person(llm, name, day=None, custom=None):

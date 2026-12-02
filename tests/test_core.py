@@ -394,3 +394,14 @@ def test_database_url_names_the_installed_driver(monkeypatch):
         assert store.db_url() == "postgresql+psycopg2://u:p@h:5432/db"
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@h/db")
     assert store.db_url() == "postgresql+psycopg://u:p@h/db"
+
+
+def test_inline_citations_move_to_sources():
+    text = ("Entrepreneur behind Tesla and SpaceX. ([sec.gov](https://www.sec.gov/Archives/x.pdf?utm_source=openai#page=22))")
+    plain, links = agents.strip_links(text)
+    assert plain == "Entrepreneur behind Tesla and SpaceX." and links[0]["url"] == "https://www.sec.gov/Archives/x.pdf#page=22"
+    p = agents.normalize_person({"name": "Someone", "known_for": text,
+                                 "ratings": {"Communication": {"score": 70, "evidence": "Talks ([a.com](https://a.com/x))"},
+                                             "Leadership": 80, "Software": 60}})
+    assert "http" not in p["known_for"] and "http" not in p["evidence"]["comm"]
+    assert {s["url"] for s in p["sources"]} == {"https://www.sec.gov/Archives/x.pdf#page=22", "https://a.com/x"}
