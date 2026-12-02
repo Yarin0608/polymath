@@ -68,6 +68,10 @@ st.markdown(
 .pm-mini p {font-size:13px; color:#5A6170; margin:4px 0 0;}
 .pm-fam {border-left:5px solid var(--c); padding:2px 0 2px 10px; margin:14px 0 8px;}
 .pm-fam b {font-size:17px;} .pm-fam span {color:#5A6170; font-size:13.5px;}
+.pm-hero {text-align:center; margin: 6vh 0 26px;}
+.pm-hero .pm-logo {font-size: 54px; line-height: 1; color: #2B3A67;}
+.pm-hero h1 {font-size: 40px; margin: 10px 0 6px; padding: 0;}
+.pm-hero p {color: #5A6170; font-size: 17px; max-width: 34ch; margin: 0 auto;}
 .pm-memo {border-left:3px solid var(--c); background:#F6F7F3; border-radius:0 8px 8px 0; padding:7px 11px; margin:6px 0; font-size:14px;}
 </style>
 """,
@@ -75,6 +79,42 @@ st.markdown(
 )
 
 ss = st.session_state
+
+
+def privacy_page():
+    """Linked from Google's sign-in screen, so it must work without signing in."""
+    st.markdown("""
+<div class='pm-hero' style='margin-top:3vh'><div class='pm-logo'>⬢</div><h1>Polymath privacy</h1>
+<p>Polymath is a class project for Yale CPSC 1710 (Fall 2026).</p></div>
+""", unsafe_allow_html=True)
+    st.markdown("""
+**What we get from Google.** When you sign in with Google, Polymath receives your name and email address. It does not
+get access to your Gmail, Drive or anything else in your Google account.
+
+**What we store.** For signed-in users, Polymath stores your progress (the areas you chose, your scores, the answers
+and notes you submit, and people you compared yourself with) in a database, under your email address. If you choose
+**Save key to my account**, it also stores your AI API key, encrypted with a key tied to your account; the saved key
+is never shown again in the browser. Without signing in, nothing is stored: your progress stays in the browser tab.
+
+**What is sent to AI providers.** To write and grade your tasks, Polymath sends the task, your answers and your scores
+to the AI provider of the key you use (for example Anthropic, OpenRouter or OpenAI). Their privacy policies apply to
+that data, and usage is billed to the key's account.
+
+**What we don't do.** No ads, no selling or sharing of data, no tracking beyond what the hosting service
+(Streamlit Community Cloud) records to run the app.
+
+**Deleting your data.** Signed-in users can click **Delete my data** in the sidebar, which removes your progress and
+any saved key. **Delete saved key** removes only the key. You can also ask the app owner through
+[the project's GitHub page](https://github.com/Yarin0608/polymath/issues).
+""")
+    if st.button("Open Polymath", type="primary"):
+        st.query_params.clear()
+        st.rerun()
+
+
+if st.query_params.get("page") == "privacy":
+    privacy_page()
+    st.stop()
 
 
 # ------------------------------------------------------------------ session setup
@@ -238,6 +278,21 @@ with st.sidebar:
                 st.caption("You're viewing the demo. Start a new learner to save your own progress to your account.")
             if st.button("Sign out", width="stretch"):
                 st.logout()
+            if store.enabled():
+                with st.popover("Delete my data", width="stretch"):
+                    st.write("Delete your saved progress and any saved API key from Polymath? This can't be undone.")
+                    if st.button("Delete everything", type="primary", key="del-account"):
+                        try:
+                            store.delete_account(account_id())
+                            ss._saved_key = None
+                            ss.learner = S.demo_learner()
+                            ss.onboarding, ss.ob_from = True, "first"
+                            ss.pop("ob", None)
+                            flash("Your data was deleted.", "ok")
+                        except Exception:
+                            flash("Couldn't reach the database; nothing was deleted. Try again.", "warn")
+                        st.rerun()
+            st.caption("[Privacy](?page=privacy)")
         else:
             if st.button("Sign in with Google", type="primary", width="stretch"):
                 if AUTH_PROVIDER:
@@ -462,10 +517,6 @@ def ob_css():
 [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"],
 [data-testid="collapsedControl"] {display:none !important;}
 .block-container {max-width: 760px; padding-top: 2.6rem;}
-.pm-hero {text-align:center; margin: 6vh 0 26px;}
-.pm-hero .pm-logo {font-size: 54px; line-height: 1; color: #2B3A67;}
-.pm-hero h1 {font-size: 40px; margin: 10px 0 6px; padding: 0;}
-.pm-hero p {color: #5A6170; font-size: 17px; max-width: 34ch; margin: 0 auto;}
 .pm-q {font-size: 30px; font-weight: 750; line-height: 1.2; margin: 18px 0 6px;}
 .pm-sub {color: #5A6170; font-size: 16px; margin: 0 0 22px;}
 .pm-steps {height: 5px; border-radius: 3px; background: #E3E6DE; overflow: hidden; margin-top: 4px;}
@@ -562,6 +613,7 @@ def ob_start():
         if st.button("Try the demo", key="ob-demo", width="stretch"):
             start_demo()
         st.caption("The demo is a learner with 30 days of example progress. No setup or key needed.")
+    st.caption("[Privacy](?page=privacy)")
     if ss.get("ob_from") == "button" and not L.get("demo"):
         if st.button(f"Back to {L['name']}", key="ob-return", type="tertiary", width="stretch"):
             ss.onboarding = False

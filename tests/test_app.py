@@ -455,3 +455,24 @@ def test_save_key_hidden_without_encryption_secret(monkeypatch, tmp_path):
     run(at)
     assert not any(b.label == "Save key to my account" for b in at.button)
     assert any("isn't set up" in c.value for c in at.caption)
+
+
+def test_privacy_page_opens_without_signing_in(monkeypatch):
+    no_keys(monkeypatch)
+    at = new_app(skip_onboarding=False)
+    at.query_params["page"] = "privacy"
+    run(at)
+    assert any("What we get from Google" in m.value for m in at.markdown) and len(at.tabs) == 0
+
+
+def test_delete_my_data_removes_progress_and_key(monkeypatch, tmp_path):
+    from polymath import store, vault
+    db = tmp_path / "p.db"
+    at = signed_in_app(monkeypatch, db)
+    store.save(S.new_learner("Yarin", ["comm", "fin", "lead"], "standard", {}), "yarin@example.com")
+    store.save_key("yarin@example.com", vault.seal("yarin@example.com", {"provider": "anthropic", "key": "sk-ant-x-1234567"}))
+    run(at)
+    button(at, "Delete everything").click()
+    run(at)
+    assert store.load("yarin@example.com") is None and store.load_key("yarin@example.com") is None
+    assert at.session_state["onboarding"]
