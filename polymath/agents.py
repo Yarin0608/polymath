@@ -32,26 +32,112 @@ def word_count(text: str) -> int:
 # ---------------------------------------------------------------- daily plans
 
 SCHEMAS = {
-    "quiz": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"quiz":[{"q":"...","options":["...","...","...","..."],"answer":0,"why":"one sentence"}],"applied_adjustment":"..."}\n'
+    "quiz": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"quiz":[{"q":"...","options":["...","...","...","..."],"answer":0,"why":"one sentence"}],"applied_adjustment":"..."}\n'
             'Exactly 3 quiz items. "answer" is the index 0-3 of the correct option; vary which index is correct.',
-    "comm": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"prompt":{"task":"what to explain, written to follow the word Explain","audience":"who it is for","limit":80},"applied_adjustment":"..."}\n'
+    "comm": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"prompt":{"task":"what to explain, written to follow the word Explain","audience":"who it is for","limit":80},"applied_adjustment":"..."}\n'
             '"limit" is a word limit between 50 and 120.',
-    "crea": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"prompt":{"object":"an everyday object with its article, e.g. a paper clip","task":"List as many unusual uses as you can."},"applied_adjustment":"..."}',
-    "lead": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"scenario":{"situation":"2-3 sentences describing a workplace dilemma","options":[{"text":"...","score":90}],"debrief":"2 sentences on why the best option works"},"applied_adjustment":"..."}\n'
+    "crea": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"prompt":{"object":"an everyday object with its article, e.g. a paper clip","task":"List as many unusual uses as you can."},"applied_adjustment":"..."}',
+    "lead": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"scenario":{"situation":"2-3 sentences describing a workplace dilemma","options":[{"text":"...","score":90}],"debrief":"2 sentences on why the best option works"},"applied_adjustment":"..."}\n'
             'Exactly 4 options. "score" is 0-100 as an experienced manager would rate the option; exactly one option scores 85 or more. Shuffle the order.',
-    "phys": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"targets":{"pushups":30,"plank":90,"squats":45},"applied_adjustment":"..."}\n'
+    "phys": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"targets":{"pushups":30,"plank":90,"squats":45},"applied_adjustment":"..."}\n'
             'Targets suit the level; plank is in seconds. No medical advice.',
-    "practice": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"drill":{"task":"one specific drill in one or two sentences","minutes":20,"check":"one sentence: how the learner can tell the drill went well"},"applied_adjustment":"..."}\n'
+    "practice": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"drill":{"task":"one specific drill in one or two sentences","minutes":20,"check":"one sentence: how the learner can tell the drill went well"},"applied_adjustment":"..."}\n'
                 '"minutes" is between 10 and 60 and suits the intensity. No medical advice.',
 }
 
 # Areas the learner adds use the same exercise formats, worded for any subject.
 CUSTOM_SCHEMAS = {
     **SCHEMAS,
-    "crea": '{"reading":{"title":"...","summary":"...","takeaway":"..."},"prompt":{"object":"the subject of the idea round, a few words","task":"one sentence telling the learner what kind of ideas to list"},"applied_adjustment":"..."}',
+    "crea": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"prompt":{"object":"the subject of the idea round, a few words","task":"one sentence telling the learner what kind of ideas to list"},"applied_adjustment":"..."}',
     "lead": SCHEMAS["lead"].replace("a workplace dilemma", "a realistic dilemma in this area")
                            .replace("an experienced manager", "an experienced practitioner of this area"),
 }
+
+
+def normalize_links(items, n=3) -> list:
+    """Clean a model's list of further-reading links: http(s) only, no duplicates, tracking parameters removed."""
+    out, seen = [], set()
+    for x in items if isinstance(items, list) else []:
+        if not isinstance(x, dict):
+            continue
+        url = _s(x.get("url"), 400)
+        if not url or not re.match(r"^https?://[^\s/$.?#][^\s]*$", url):
+            continue
+        url = clean_url(url)
+        if url in seen:
+            continue
+        seen.add(url)
+        title = _s(x.get("title"), 140) or re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
+        source = _s(x.get("source"), 60) or re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
+        out.append({"title": title, "source": source, "url": url})
+        if len(out) == n:
+            break
+    return out
+
+
+# Sites often refuse automated requests (401/403/429, LinkedIn's 999) even though the page exists.
+_BLOCKED_BUT_REAL = {401, 403, 429, 999}
+
+
+def link_status(url: str, timeout: float = 4.0):
+    """HTTP status of a URL, or None if it can't be reached at all."""
+    import urllib.error
+    import urllib.request
+    headers = {"User-Agent": "Mozilla/5.0 (Polymath link check)"}
+    for method in ("HEAD", "GET"):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=headers),
+                                        timeout=timeout) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            if method == "HEAD" and e.code in (405, 400, 501):
+                continue   # some servers don't answer HEAD; try GET
+            return e.code
+        except Exception:
+            return None
+    return None
+
+
+def check_links(links: list, status=None) -> list:
+    """Keep links whose page exists. Model-suggested URLs can be wrong, so each is checked before it's shown."""
+    if not links:
+        return []
+    status = status or link_status
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(6, len(links))) as pool:
+        codes = list(pool.map(lambda x: status(x["url"]), links))
+    return [x for x, c in zip(links, codes) if c is not None and (c < 400 or c in _BLOCKED_BUT_REAL)]
+
+
+def search_link(title: str, topic: str | None = None) -> str:
+    from urllib.parse import quote_plus
+    return "https://www.google.com/search?q=" + quote_plus(" ".join(x for x in (title, topic) if x))
+
+
+def articles_prompt(reading: dict, area: str, topic: str | None) -> str:
+    return (
+        "Find two or three good articles for a learner who just read a short note and wants to go deeper.\n"
+        f"Area: {area}." + (f" Topic: {topic}." if topic else "") + "\n"
+        f"Note title: {reading['title']}\nNote: {reading['summary']}\n"
+        "Use web search. Prefer clear, practical articles from reputable sources; no paywalled or sign-in pages if "
+        "you can avoid them. Only include pages you actually found in your search results.\n"
+        'Reply with only JSON: {"links":[{"title":"...","source":"site or publication","url":"https://..."}]}'
+    )
+
+
+def find_articles(llm, s: dict, a: str) -> list:
+    """Web-searched further reading for an area's current note. Returns checked links (may be empty)."""
+    from .llm import parse_json
+    plan = s["plans"][a]
+    text, sources = llm.research(articles_prompt(plan["reading"], area_map(s)[a]["name"], plan.get("topic")),
+                                 max_searches=3, max_tokens=1500)
+    try:
+        links = normalize_links(parse_json(text).get("links"))
+    except Exception:
+        links = []
+    if not links:
+        links = normalize_links(sources)
+    return check_links(links)
 
 
 def plan_prompt(s: dict, a: str, topic: str | None = None) -> str:
@@ -84,7 +170,13 @@ def plan_prompt(s: dict, a: str, topic: str | None = None) -> str:
         f"Intensity: {I['label']}. Pitch today's tasks about {abs(I['offset'])} points "
         f"{'above' if I['offset'] > 0 else 'below'} the learner's level.\n"
         f"Recent activity: {' | '.join(notes) if notes else 'none'}.{extra}\n"
-        "The reading teaches one concept: title under 8 words, summary under 45 words, takeaway under 20 words. No links or URLs.\n"
+        "The reading teaches one concept. title: under 8 words. summary: under 45 words, the core idea. body: 120-200 "
+        "words in two or three short paragraphs separated by a blank line, with a concrete example and how to apply it; "
+        "it must add to the summary, not repeat it. takeaway: under 20 words. No URLs inside these fields.\n"
+        "links: two or three articles a learner could read next on exactly this concept. Only give pages you are sure "
+        "exist at that exact URL, preferably stable, well-known pages (Wikipedia, official documentation, Harvard "
+        "Business Review, university or government sites, major publications). Never guess or build a URL; give "
+        "fewer links rather than one you are unsure of.\n"
         f"Return only JSON in this shape:\n{(CUSTOM_SCHEMAS if (custom or topic) else SCHEMAS)[kind]}"
     )
 
@@ -97,6 +189,12 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
     reading = {"title": _s(r.get("title"), 90), "summary": _s(r.get("summary"), 420), "takeaway": _s(r.get("takeaway"), 220)}
     if not all(reading.values()):
         return None
+    body = _s(r.get("body"), 1800)
+    if body:
+        reading["body"] = body
+    links = normalize_links(r.get("links"))
+    if links:
+        reading["links"] = links
     plan = {"reading": reading, "applied_adjustment": _s(j.get("applied_adjustment"), 300) or ""}
     kind = kind or AREA[a]["kind"]
     if kind == "quiz":
@@ -179,8 +277,10 @@ def generate_plan(llm, s: dict, a: str, topic: str | None = None):
     if topic is None and not d.get("custom"):
         topic = st.next_topic(s, a)
     kind = d["kind"] if d.get("custom") else topic_kind(a, topic)
-    j = llm.json(plan_prompt(s, a, topic), tier="fast", max_tokens=1500)
+    j = llm.json(plan_prompt(s, a, topic), tier="fast", max_tokens=2400)
     plan = normalize_plan(a, j, kind)
+    if plan and plan["reading"].get("links"):
+        plan["reading"]["links"] = check_links(plan["reading"]["links"])
     if plan:
         plan["kind"] = kind
         if topic:

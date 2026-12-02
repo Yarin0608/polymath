@@ -8,6 +8,7 @@ from streamlit.testing.v1 import AppTest
 
 import polymath.auth
 import polymath.llm
+from polymath import agents
 from polymath import state as S
 from polymath.areas import AREAS, TOPICS
 from polymath.content import SAMPLE_PLANS
@@ -62,6 +63,9 @@ class FakeLLM:
 
     def research(self, prompt, **k):
         self.calls.append(prompt)
+        if "go deeper" in prompt:
+            return (json.dumps({"links": [{"title": "Found article", "source": "Example", "url": "https://example.com/found"},
+                                          {"title": "Dead page", "source": "Example", "url": "https://example.com/404"}]}), [])
         return (json.dumps({"name": "Lisa Su", "years": "1969–", "known_for": "CEO of AMD.",
                             "ratings": {"Communication": {"score": 70, "evidence": "Gives clear product keynotes."},
                                         "Technology": {"score": 92, "evidence": "Semiconductor device engineer by training."},
@@ -575,3 +579,23 @@ def test_finishing_a_task_scores_its_topic(monkeypatch):
     ts = s["topic_scores"]["fin"]["Investing"]
     assert ts["first"] == 50 and ts["score"] > 50 and ts["sessions"] == 1
     assert S.topic_table(s, "fin")[0]["topic"] == "Investing"
+
+
+def test_reading_shows_longer_note_links_and_web_search(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    fake = FakeLLM()
+    fake.can_search = True
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: fake)
+    monkeypatch.setattr(agents, "link_status", lambda url, timeout=4.0: 404 if url.endswith("404") else 200)
+    at = run(new_app())
+    html_ = " ".join(m.value for m in at.markdown)
+    assert "Put the conclusion and the request in the first two sentences" in html_   # longer note
+    assert "hbr.org/2016/11/how-to-write-email-with-military-precision" in html_          # stored link
+    assert "Search the web for" in html_ and "google.com/search?q=" in html_
+    btn = [b for b in at.button if b.label == "Find more articles with web search"][0]
+    btn.click()
+    run(at)
+    links = at.session_state["learner"]["plans"][btn.key.split("-")[1]]["reading"]["links"]
+    urls = [x["url"] for x in links]
+    assert "https://example.com/found" in urls and "https://example.com/404" not in urls
+    assert not [b for b in at.button if b.key == btn.key]   # searched once per note

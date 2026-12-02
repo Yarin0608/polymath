@@ -487,3 +487,35 @@ def test_old_area_names_still_map():
     from polymath.areas import area_key_for
     assert area_key_for("Financial knowledge") == "fin" and area_key_for("Software") == "soft"
     assert area_key_for("Physical strength") == "phys" and area_key_for("Leadership") == "lead"
+
+
+def test_plans_keep_body_and_clean_links():
+    j = {"reading": {"title": "T", "summary": "S", "takeaway": "K", "body": "Para one.\n\nPara two.",
+                     "links": [{"title": "A", "source": "Wikipedia", "url": "https://en.wikipedia.org/wiki/A?utm_source=x"},
+                               {"title": "Bad", "url": "javascript:alert(1)"}, {"title": "No url"},
+                               {"title": "Dup", "url": "https://en.wikipedia.org/wiki/A"}, "junk"]},
+         "quiz": [{"q": "q", "options": ["a", "b", "c", "d"], "answer": 1}] * 3}
+    plan = agents.normalize_plan("soft", j)
+    r = plan["reading"]
+    assert r["body"] == "Para one.\n\nPara two."
+    assert r["links"] == [{"title": "A", "source": "Wikipedia", "url": "https://en.wikipedia.org/wiki/A"}]
+    # Older plans without body or links still validate.
+    del j["reading"]["body"], j["reading"]["links"]
+    assert "links" not in agents.normalize_plan("soft", j)["reading"]
+    assert "links" in agents.plan_prompt(S.demo_learner(), "soft") and "Never guess" in agents.plan_prompt(S.demo_learner(), "soft")
+
+
+def test_check_links_drops_missing_pages_but_keeps_bot_blocked_ones():
+    links = [{"title": t, "source": "s", "url": f"https://x.org/{t}"} for t in ("ok", "gone", "blocked", "down")]
+    codes = {"ok": 200, "gone": 404, "blocked": 403, "down": None}
+    kept = agents.check_links(links, status=lambda u: codes[u.rsplit("/", 1)[1]])
+    assert [x["title"] for x in kept] == ["ok", "blocked"]
+    assert agents.search_link("Bottom line up front", "Business emails").endswith("Bottom+line+up+front+Business+emails")
+
+
+def test_sample_plans_have_longer_notes_and_links():
+    from polymath.content import SAMPLE_PLANS
+    for p in SAMPLE_PLANS.values():
+        r = p["reading"]
+        assert len(r["body"].split()) >= 70 and r["links"]
+        assert agents.normalize_links(r["links"]) == r["links"]

@@ -1147,6 +1147,40 @@ def coach_chat(a, fkey):
                 st.rerun()
 
 
+def reading_block(a, plan, dn, fkey):
+    """The note, a longer explanation, the takeaway and links to read further."""
+    d, r = A[a], plan["reading"]
+    paras = "".join(f"<p style='margin:10px 0 0'>{esc(p_)}</p>"
+                    for p_ in re.split(r"\n\s*\n", r.get("body", "")) if p_.strip())
+    st.markdown(f"<div class='pm-label'>Read · {3 if paras else 1} min{' · done' if dn['read'] else ''}</div>"
+                f"<b>{esc(r['title'])}</b><br>{esc(r['summary'])}{paras}"
+                f"<div class='pm-take' style='--c:{d['color']}'>{esc(r['takeaway'])}</div>", unsafe_allow_html=True)
+    links = r.get("links") or []
+    items = "".join(f"<li><a href='{esc(x['url'])}' target='_blank' rel='noopener'>{esc(x['title'])}</a>"
+                    f" <span style='color:{MUTED}'>· {esc(x['source'])}</span></li>" for x in links)
+    items += (f"<li><a href='{esc(agents.search_link(r['title'], plan.get('topic')))}' target='_blank' "
+              f"rel='noopener'>Search the web for “{esc(r['title'])}”</a></li>")
+    st.markdown(f"<div class='pm-label' style='margin-top:12px'>Read further</div>"
+                f"<ul style='margin:4px 0 0;padding-left:18px'>{items}</ul>", unsafe_allow_html=True)
+    if LIVE and getattr(llm, "can_search", False) and not r.get("searched"):
+        if st.button("Find more articles with web search", key=f"articles-{fkey}", icon=":material/travel_explore:",
+                     type="tertiary", help="The agent searches the web for articles on this note. Billed to your key."):
+            with st.spinner("Searching for articles…"):
+                try:
+                    found = agents.find_articles(llm, L, a)
+                except Exception as e:
+                    llm_error(e)
+                    return
+            known = {x["url"] for x in links}
+            r["links"] = links + [x for x in found if x["url"] not in known]
+            r["searched"] = True
+            persist()
+            flash(f"Found {len([x for x in found if x['url'] not in known])} more articles." if found
+                  else "The search didn't find articles that could be opened. Try the web search link.",
+                  "ok" if found else "info")
+            st.rerun()
+
+
 def area_card(a):
     d = A[a]
     plan = L["plans"][a]
@@ -1170,9 +1204,7 @@ def area_card(a):
             st.caption(f"Starter tasks. {'Click New tasks from agent for' if LIVE else 'Paste an API key for'} "
                        f"tasks written for {d['name']}" + (f": {d['focus']}." if d.get("focus") else "."))
         r = plan["reading"]
-        st.markdown(f"<div class='pm-label'>Read · 3 min{' · done' if dn['read'] else ''}</div>"
-                    f"<b>{esc(r['title'])}</b><br>{esc(r['summary'])}"
-                    f"<div class='pm-take' style='--c:{d['color']}'>{esc(r['takeaway'])}</div>", unsafe_allow_html=True)
+        reading_block(a, plan, dn, fkey)
         if not dn["read"] and st.button("Mark as read · +10 XP", key=f"read-{fkey}"):
             dn["read"] = True
             S.add_xp(L, 10)
