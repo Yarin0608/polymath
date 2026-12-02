@@ -25,7 +25,11 @@ _engine_url = None
 def db_url():
     url = os.environ.get("DATABASE_URL", "").strip()
     if url:
-        return "postgresql://" + url[len("postgres://"):] if url.startswith("postgres://") else url
+        # Name the driver we install (psycopg2): SQLAlchemy 2.1 otherwise defaults to psycopg 3.
+        for prefix in ("postgres://", "postgresql://"):
+            if url.startswith(prefix):
+                return "postgresql+psycopg2://" + url[len(prefix):]
+        return url
     path = os.environ.get("POLYMATH_DB_PATH", "").strip()
     if path:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)

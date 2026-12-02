@@ -385,3 +385,12 @@ def test_database_errors_never_show_the_password(monkeypatch):
     reason = store.ping()
     assert reason and "s3cret-pass" not in reason
     monkeypatch.delenv("DATABASE_URL")
+
+
+def test_database_url_names_the_installed_driver(monkeypatch):
+    from polymath import store
+    for given in ("postgres://u:p@h:5432/db", "postgresql://u:p@h:5432/db"):
+        monkeypatch.setenv("DATABASE_URL", given)
+        assert store.db_url() == "postgresql+psycopg2://u:p@h:5432/db"
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@h/db")
+    assert store.db_url() == "postgresql+psycopg://u:p@h/db"
