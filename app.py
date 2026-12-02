@@ -141,11 +141,14 @@ def _secrets_section(name):
 
 
 def _export_root_secrets():
-    """Community Cloud exposes top-level secrets as environment variables; do the same for local secrets.toml."""
+    """Copy top-level secrets into the environment, where the storage and encryption code reads them.
+
+    Community Cloud sets these environment variables only when the app starts, so after the owner edits the
+    secrets the current values in st.secrets win; that way a corrected password works without a reboot."""
     try:
         for k in ("DATABASE_URL", vault.ENV):
             if k in st.secrets and isinstance(st.secrets[k], str):
-                os.environ.setdefault(k, st.secrets[k])
+                os.environ[k] = st.secrets[k]
     except Exception:
         pass
 
