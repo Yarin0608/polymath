@@ -7,6 +7,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import polymath.llm
+from polymath import state as S
 from polymath.content import SAMPLE_PLANS
 
 
@@ -35,6 +36,11 @@ class FakeLLM:
             return {"clarity": 4, "structure": 3, "concision": 5, "accuracy": 4, "feedback": "Good.", "better_opening": "Cash pays bills."}
         if "Alternative Uses" in prompt:
             return {"valid": 3, "originality": [1, 2, 0], "categories": 3, "feedback": "Nice range.", "most_original": "boat anchor"}
+        if "Area: Japanese." in prompt:
+            return {"reading": {"title": "Keigo basics", "summary": "Polite forms change verbs and nouns.",
+                                "takeaway": "Use desu and masu with clients."},
+                    "quiz": [{"q": f"Question {i}", "options": ["a", "b", "c", "d"], "answer": i % 4, "why": "Because."}
+                             for i in range(3)], "applied_adjustment": ""}
         if "matching puzzle" in prompt:
             return {"title": "Match the terms", "pairs": [["A", "first"], ["B", "second"], ["C", "third"], ["D", "fourth"]]}
         for key, plan in SAMPLE_PLANS.items():
@@ -67,10 +73,27 @@ def run(at, timeout=30):
     return at
 
 
+def new_app(skip_onboarding=True):
+    """The app as a returning visitor sees it (demo learner), or as a first-time visitor (area picker)."""
+    at = AppTest.from_file("../app.py", default_timeout=30)
+    if skip_onboarding:
+        at.session_state["onboarding"] = False
+    return at
+
+
+def no_keys(monkeypatch):
+    for v in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "POLYMATH_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
+
+
+def button(at, label):
+    return [b for b in at.button if b.label == label][0]
+
+
 def test_demo_mode_renders_all_tabs(monkeypatch):
     for _v in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "POLYMATH_API_KEY"):
         monkeypatch.delenv(_v, raising=False)
-    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    at = run(new_app())
     assert len(at.tabs) == 6
     md = " ".join(m.value for m in at.markdown)
     assert "The Merchant" in md and "All 16 types" in md
@@ -79,7 +102,7 @@ def test_demo_mode_renders_all_tabs(monkeypatch):
 def test_demo_quiz_and_close_day(monkeypatch):
     for _v in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "POLYMATH_API_KEY"):
         monkeypatch.delenv(_v, raising=False)
-    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    at = run(new_app())
     radios = [r for r in at.radio if r.key and r.key.startswith("q-fin-")]
     assert len(radios) == 3
     for r, ans in zip(radios, [0, 1, 1]):
@@ -97,7 +120,7 @@ def test_demo_quiz_and_close_day(monkeypatch):
 def test_live_paths_with_fake_llm(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
-    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    at = run(new_app())
     # Council issues adjustments
     [b for b in at.button if b.label == "Convene the council"][0].click()
     run(at)
@@ -124,7 +147,7 @@ def test_live_paths_with_fake_llm(monkeypatch):
 def test_compare_tab_research_and_gap_button(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
-    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    at = run(new_app())
     sb = [s for s in at.selectbox if s.label == "Compare with"][0]
     assert "b-" in sb.value  # starts on the closest built-in role model
     [t for t in at.text_input if t.label == "Public figure's name"][0].set_value("Morris Chang")
@@ -145,7 +168,7 @@ def test_compare_tab_research_and_gap_button(monkeypatch):
 def test_sign_in_button_when_google_is_configured(monkeypatch):
     for _v in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "POLYMATH_API_KEY"):
         monkeypatch.delenv(_v, raising=False)
-    at = AppTest.from_file("../app.py", default_timeout=30)
+    at = new_app()
     at.secrets["auth"] = {"redirect_uri": "http://localhost:8501/oauth2callback", "cookie_secret": "x",
                           "google": {"client_id": "x", "client_secret": "x",
                                      "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration"}}
@@ -164,10 +187,117 @@ def test_pasted_openrouter_key_selects_openrouter(monkeypatch):
         f.provider, f.can_search = provider, provider != "compatible"
         return f
     monkeypatch.setattr(polymath.llm, "make_llm", fake_make)
-    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    at = run(new_app())
     [t for t in at.text_input if t.key == "api_key"][0].set_value("sk-or-test")
     run(at)
     run(at)  # second run picks up the prefilled model field
     assert seen["provider"] == "openrouter"
     assert any(t.key == "model_name" and t.value == "openrouter/auto" for t in at.text_input)
     assert any("OpenRouter" in s.value for s in at.success)
+
+
+def test_first_visit_shows_area_picker_then_demo(monkeypatch):
+    no_keys(monkeypatch)
+    at = run(new_app(skip_onboarding=False))
+    assert len(at.tabs) == 0
+    assert any("Welcome to Polymath" in m.value for m in at.markdown)
+    assert len([c for c in at.checkbox if c.key and c.key.startswith("ob-core-")]) == 6
+    button(at, "Explore the demo first").click()
+    run(at)
+    assert len(at.tabs) == 6 and at.session_state["learner"]["demo"]
+
+
+def test_onboarding_with_own_area_offline(monkeypatch):
+    no_keys(monkeypatch)
+    at = run(new_app(skip_onboarding=False))
+    at.checkbox(key="ob-core-comm").check()
+    at.checkbox(key="ob-core-fin").check()
+    run(at)
+    [t for t in at.text_input if t.label == "Area name"][0].set_value("Guitar")
+    [t for t in at.text_input if t.label.startswith("What do you want")][0].set_value("Fingerstyle songs")
+    [s_ for s_ in at.selectbox if s_.label == "Exercise format"][0].set_value("practice")
+    button(at, "Add area").click()
+    run(at)
+    assert at.session_state["ob_custom"][0]["name"] == "Guitar"
+    at.text_input(key="ob-name").set_value("Yarin")
+    at.slider(key="ob-rate-c-Guitar").set_value(20)
+    button(at, "Start training").click()
+    run(at)
+    L = at.session_state["learner"]
+    assert L["selected"] == ["comm", "fin", "x-guitar"] and not L["demo"]
+    assert L["history"][0]["s"]["x-guitar"] == 20 and L["custom_areas"]["x-guitar"]["focus"] == "Fingerstyle songs"
+    assert len(at.tabs) == 6
+    md = " ".join(m.value for m in at.markdown)
+    assert "No type yet" in md and "Not yet" in md  # only two core areas, so no type
+    # The practice log moves the new area's score
+    [n for n in at.number_input if n.key and n.key.startswith("pm-x-guitar")][0].set_value(20)
+    [x for x in at.select_slider if x.key and x.key.startswith("pq-x-guitar")][0].set_value(4)
+    button(at, "Log practice").click()
+    run(at)
+    L = at.session_state["learner"]
+    assert L["log"][-1]["domain"] == "x-guitar" and S.score(L, "x-guitar") > 20
+
+
+def test_onboarding_live_writes_tasks_for_own_area_and_council_uses_it(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
+    at = run(new_app(skip_onboarding=False))
+    for a in ("comm", "fin", "lead"):
+        at.checkbox(key=f"ob-core-{a}").check()
+    run(at)
+    [t for t in at.text_input if t.label == "Area name"][0].set_value("Japanese")
+    button(at, "Add area").click()  # default format is Quiz
+    run(at)
+    at.text_input(key="ob-name").set_value("Yarin")
+    button(at, "Start training").click()
+    run(at)
+    L = at.session_state["learner"]
+    plan = L["plans"]["x-japanese"]
+    assert not plan.get("pending") and plan["reading"]["title"] == "Keigo basics" and len(plan["quiz"]) == 3
+    assert L["plan_history"]["x-japanese"] == []
+    md = " ".join(m.value for m in at.markdown)
+    assert "Japanese coach" in md and "No type yet" not in md
+
+
+def test_setup_adds_rates_and_deletes_own_area(monkeypatch):
+    no_keys(monkeypatch)
+    at = run(new_app())
+    [t for t in at.text_input if t.label == "Area name"][0].set_value("Japanese")
+    [s_ for s_ in at.selectbox if s_.label == "Exercise format"][0].set_value("quiz")
+    button(at, "Add area").click()
+    run(at)
+    L = at.session_state["learner"]
+    assert "x-japanese" in L["selected"] and L["plans"]["x-japanese"]["pending"]
+    assert all("x-japanese" in h["s"] for h in L["history"])
+    infos = " ".join(i.value for i in at.info)
+    assert "needs an API key" in infos
+    # A core area that was never rated asks for a starting level
+    at.session_state["learner"]["rated"].remove("phys")
+    run(at)
+    sel = [m for m in at.multiselect if m.label == "Areas to train"][0]
+    sel.set_value(L["selected"] + ["phys"])
+    run(at)
+    at.slider(key="start-phys").set_value(70)
+    button(at, "Set starting level").click()
+    run(at)
+    L = at.session_state["learner"]
+    assert all(h["s"]["phys"] == 70 for h in L["history"]) and "phys" in L["rated"]
+    button(at, "Delete Japanese").click()
+    run(at)
+    L = at.session_state["learner"]
+    assert "x-japanese" not in L["custom_areas"] and "x-japanese" not in L["history"][-1]["s"]
+
+
+def test_setup_adds_own_area_live(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
+    at = run(new_app())
+    [t for t in at.text_input if t.label == "Area name"][0].set_value("Japanese")
+    button(at, "Add area").click()
+    run(at)
+    L = at.session_state["learner"]
+    assert L["plans"]["x-japanese"]["reading"]["title"] == "Keigo basics"
+    # The council includes the new area and its adjustment reaches the right agent
+    [b for b in at.button if b.label == "Convene the council"][0].click()
+    run(at)
+    assert "x-japanese" in at.session_state["learner"]["council"]["memos"]

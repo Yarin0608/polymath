@@ -1,6 +1,6 @@
 # Polymath
 
-A multi-agent AI coach for growing across several areas at once. You pick the areas you want to improve, and one specialist agent per area sets a short daily reading and an exercise, grades your work and moves your score. Once a week the agents compare notes in a council, which connects the areas and changes next week's training. Your profile is summarised as one of 16 **role-model types**, and you can compare yourself with anyone: pick a built-in role model, or name a public figure and the research agent searches the web and rates them on the same six areas.
+A multi-agent AI coach for growing across several areas at once. On your first visit you pick the areas you want to improve, from six core areas or ones you add yourself, and one specialist agent per area sets a short daily reading and an exercise, grades your work and moves your score. Once a week the agents compare notes in a council, which connects the areas and changes next week's training. Your profile is summarised as one of 16 **role-model types**, and you can compare yourself with anyone: pick a built-in role model, or name a public figure and the research agent searches the web and rates them on the same areas.
 
 CPSC 1710 (Yale, Fall 2026) final project.
 
@@ -8,14 +8,16 @@ CPSC 1710 (Yale, Fall 2026) final project.
 
 | Feature | How it works |
 |---|---|
-| **Six areas, one agent each** | Communication (Rhetoric coach), Software (Systems tutor), Physical strength (Strength coach), Leadership (Leadership mentor), Financial knowledge (Finance tutor), Creativity (Creativity coach). Pick at least three. |
+| **Choose your areas on first use** | A first-visit page lets you tick any of the six core areas, add your own, rate yourself and start, or explore the demo instead. Pick at least three areas in total. You can change them any time in Setup. |
+| **Six core areas, one agent each** | Communication (Rhetoric coach), Software (Systems tutor), Physical strength (Strength coach), Leadership (Leadership mentor), Financial knowledge (Finance tutor), Creativity (Creativity coach). |
+| **Areas you add yourself** | Up to four, such as Japanese, Guitar or Public speaking, each with an optional goal and an exercise format: quiz, written answer, scenario, idea round or practice log. A coach for that area writes tasks on exactly that subject, the score appears on every chart, the council includes it, and the research agent rates people on it too. |
 | **Measurement that fits each area** | Adaptive quizzes (software, finance), rubric-graded writing (communication), the Alternative Uses Test (creativity), situational-judgment scenarios (leadership), self-logged workouts (physical). |
 | **Elo-style scores** | Tasks are pitched relative to your level. `new = old + 6 × (performance − expected)`, where `expected = 1 / (1 + 10^(offset/25))` and the offset is set by your intensity (−5, +5 or +12 points). |
 | **Two mini games** | A timed 2-minute idea round, and a daily matching puzzle. |
 | **Interactive coaching** | Every exercise returns feedback at once, and you can ask that area's coach follow-up questions. |
 | **Agent council** | Each specialist writes a two-sentence memo. The orchestrator writes bridging notes and cross-area challenges, and issues **one curriculum adjustment per agent**. That agent's next plan must apply it, and the app shows the plan before and after. |
 | **Compare with anyone** | Pick one of 35 built-in role models, or type a public figure's name: the research agent uses Claude's web search to rate them 0–100 on each area, with one line of evidence per area and its sources. You see both profiles on one radar chart, the shape match, the gap per area, and a button that asks the right agent to work on your biggest gap. |
-| **Role-model types** | 16 types in four families, from your two strongest areas, plus historical role models ranked by how closely their profile shape matches yours. |
+| **Role-model types** | 16 types in four families, from your two strongest core areas, plus historical role models ranked by how closely their profile shape matches yours. The type needs at least three core areas; areas you add appear on your charts but don't change it. |
 | **Google sign-in (optional)** | With a Google OAuth client and a database configured, people sign in with Google and their progress is saved to their account. See [docs/LOGIN_SETUP.md](docs/LOGIN_SETUP.md). |
 | **Demo mode** | Without an API key, the app runs on a demo learner with 30 simulated days, sample tasks and offline grading estimates. |
 
@@ -23,11 +25,11 @@ CPSC 1710 (Yale, Fall 2026) final project.
 
 Inspired by the format of personality-type sites, the types here are our own and describe skill profiles, not personality.
 
-- **Type** = your two strongest selected areas (15 pairs), or **The Polymath** if all your selected scores sit within 12 points of each other.
+- **Type** = your two strongest selected core areas (15 pairs), or **The Polymath** if all your selected core scores sit within 12 points of each other. Areas you add yourself don't change the type, because the types and role models are built on the six core areas.
 - **Code** = the two areas, plus your 7-day trajectory: `COM·FIN-R` means Communication and Finance lead, and you are Rising (R), Steady (S) or slipping (D).
 - **Families**: Builders (software-led), Stewards (finance-led), Voices (communication or leadership with a people or creative strength), Pathfinders (physical drive or breadth).
 - **Role models**: 35 historical figures with hand-set profiles. A test checks that every role model's profile produces the type it is listed under.
-- **Shape match**: Pearson correlation between your scores and a role model's profile on your selected areas, shown as 0–100%. It compares shape, not level.
+- **Shape match**: Pearson correlation between your scores and a role model's profile on your selected core areas, shown as 0–100%. It compares shape, not level.
 
 Role-model profiles are archetypes set by hand for this app, not measurements of real people.
 
@@ -85,9 +87,9 @@ Paste a key in the sidebar; the provider is detected from the key, or pick it fr
 
 ```
 app.py                  Streamlit interface: Today, Compare, Progress, Your type, Council, Setup
-polymath/areas.py       the six areas, agents, intensity settings
+polymath/areas.py       the six core areas, areas a learner adds, exercise formats, intensity settings
 polymath/scoring.py     Elo-style update, Pearson correlation, profile scaling
-polymath/state.py       learner state, demo learner (seed 1710), day close-out
+polymath/state.py       learner state, adding and removing areas, demo learner (seed 1710), day close-out
 polymath/agents.py      specialist prompts and validators, grading, coach chat, puzzle, research, council
 polymath/role_models.py 16 types, 4 families, 35 role models, type, shape-match and comparison logic
 polymath/llm.py         provider layer: Anthropic, OpenRouter, OpenAI, any OpenAI-compatible API; web-search research
@@ -101,6 +103,7 @@ tests/                  offline unit tests and headless app tests
 
 - Scores come from LLM grading and self-reports; how well they track real skill is what the evaluation tests.
 - Day 1 scores for a new learner come from a self-rating.
+- Areas a learner adds rely on general-purpose prompts rather than graders tuned for one subject, and the practice log is self-reported.
 - The demo learner's 30 days are simulated, not real usage.
 - Ratings of real people are AI estimates from public sources and can be wrong; the app shows the evidence and sources so they can be checked.
 

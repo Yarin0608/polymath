@@ -81,6 +81,31 @@ SAMPLE_PLANS = {
     },
 }
 
+def custom_sample_plan(info: dict) -> dict:
+    """Starter tasks for an area the learner added, used until its agent writes real ones.
+
+    Quizzes and scenarios need content about the area, so without a key they wait for the agent."""
+    name = info["name"]
+    plan = {"reading": {"title": "Deliberate practice",
+                        "summary": "Skills grow fastest in short, focused sessions on one weak sub-skill, with quick "
+                                   "feedback, rather than in long sessions that repeat what is already easy.",
+                        "takeaway": f"Pick the one part of {name} that feels hardest and practise only that today."},
+            "applied_adjustment": "", "starter": True}
+    kind = info["kind"]
+    if kind == "comm":
+        plan["prompt"] = {"task": f"the one idea in {name} you wish you had learned first",
+                          "audience": "a complete beginner", "limit": 80}
+    elif kind == "crea":
+        plan["prompt"] = {"object": "a 15-minute break in your day",
+                          "task": f"List as many ways to practise {name} in 15 minutes as you can."}
+    elif kind == "practice":
+        plan["drill"] = {"task": f"Practise the hardest part of {name} you can name, slowly and with full attention.",
+                         "minutes": 20, "check": "It feels a little smoother at the end than at the start."}
+    else:
+        plan["pending"] = True
+    return plan
+
+
 # Daily puzzle: match each term to its meaning.
 SAMPLE_PUZZLES = {
     "fin": {"title": "Match the finance terms",

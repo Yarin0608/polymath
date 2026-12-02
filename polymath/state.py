@@ -2,7 +2,9 @@
 
 Shape:
   name, selected (area keys), intensity, streak, xp, xp_today,
-  history: [{"day": int, "s": {area: score}}]   last entry is today
+  custom_areas: {key: area info} for areas the learner added (keys start with "x-")
+  rated: area keys the learner has given a starting level
+  history: [{"day": int, "s": {area: score}}]   last entry is today; every entry has every area
   log: [{"day", "domain", "text"}]
   plans: {area: plan}, plan_history: {area: [older plans]}
   done: {area: {"read": bool, "ex": result or None}}
@@ -13,11 +15,11 @@ Shape:
 import copy
 import random
 
-from .areas import AREAS, INTENSITY
-from .content import DEMO_LOG, SAMPLE_PLANS
-from .scoring import round1, update
+from .areas import AREAS, CUSTOM_COLORS, INTENSITY, all_keys, custom_key, make_custom_area, ordered
+from .content import DEMO_LOG, SAMPLE_PLANS, custom_sample_plan
+from .scoring import clamp, round1, update
 
-VERSION = 2
+VERSION = 3
 
 DEMO_START = {"comm": 48, "soft": 36, "phys": 52, "lead": 43, "fin": 57, "crea": 49}
 DEMO_END = {"comm": 61, "soft": 47, "phys": 58, "lead": 49, "fin": 70, "crea": 57}
@@ -30,23 +32,70 @@ def _base(name, selected, intensity):
         "plans": {a: copy.deepcopy(SAMPLE_PLANS[a]) for a in AREAS},
         "plan_history": {a: [] for a in AREAS},
         "done": {}, "adjustments": {}, "council": None, "puzzle": None, "chats": {},
-        "people": [], "compare_with": None,
+        "people": [], "compare_with": None, "custom_areas": {}, "rated": list(selected),
         "demo": False,
     }
 
 
-def new_learner(name: str, selected: list, intensity: str, ratings: dict) -> dict:
-    """A new learner. Day 1 scores come from the learner's self-rating and move with graded work."""
+def new_learner(name: str, selected: list, intensity: str, ratings: dict, custom=None) -> dict:
+    """A new learner. Day 1 scores come from the learner's self-rating and move with graded work.
+
+    selected: core area keys. custom: [{"name", "focus", "kind", "rating"}] for areas the learner adds.
+    Core areas the learner didn't pick start at 50 and are marked unrated until they set a level."""
     s = _base(name, selected, intensity)
     s["history"] = [{"day": 1, "s": {a: float(ratings.get(a, 50)) for a in AREAS}}]
+    s["rated"] = [a for a in AREAS if a in selected]
+    for c in custom or []:
+        add_custom_area(s, c["name"], c.get("focus", ""), c["kind"], c.get("rating", 50))
     return s
+
+
+def add_custom_area(s: dict, name: str, focus: str, kind: str, rating: float) -> str:
+    """Add an area the learner chose, select it, and give it a flat history at its starting level."""
+    key = custom_key(name, set(all_keys(s)))
+    used = {v["color"] for v in s["custom_areas"].values()}
+    free = next((i for i, c in enumerate(CUSTOM_COLORS) if c not in used), len(used))
+    info = make_custom_area(name, focus, kind, free, day(s) if s["history"] else 1)
+    s["custom_areas"][key] = info
+    v = float(clamp(rating, 0, 100))
+    for h in s["history"]:
+        h["s"][key] = v
+    s["plans"][key] = custom_sample_plan(info)
+    s["plan_history"][key] = []
+    s["selected"] = ordered(s, s["selected"] + [key])
+    s["rated"] = ordered(s, s.get("rated", []) + [key])
+    return key
+
+
+def remove_custom_area(s: dict, key: str):
+    """Delete an area the learner added, with its scores, plans and log."""
+    if key not in s["custom_areas"]:
+        return
+    del s["custom_areas"][key]
+    for h in s["history"]:
+        h["s"].pop(key, None)
+    for k in ("plans", "plan_history", "done", "adjustments", "chats"):
+        s[k].pop(key, None)
+    s["selected"] = [a for a in s["selected"] if a != key]
+    s["rated"] = [a for a in s.get("rated", []) if a != key]
+    s["log"] = [l for l in s["log"] if l["domain"] != key]
+    if s.get("puzzle") and s["puzzle"].get("area") == key:
+        s["puzzle"] = None
+
+
+def set_start_level(s: dict, a: str, rating: float):
+    """Set the starting level of an area that was never rated. Its history was a placeholder, so it is replaced."""
+    v = float(clamp(rating, 0, 100))
+    for h in s["history"]:
+        h["s"][a] = v
+    s["rated"] = ordered(s, s.get("rated", []) + [a])
 
 
 def demo_learner() -> dict:
     """30 simulated days from fixed start and end scores with small daily noise (seed 1710)."""
     rng = random.Random(1710)
     s = _base("Demo learner", ["comm", "soft", "lead", "fin", "crea"], "standard")
-    s.update(streak=30, xp=2140, demo=True, log=copy.deepcopy(DEMO_LOG))
+    s.update(streak=30, xp=2140, demo=True, log=copy.deepcopy(DEMO_LOG), rated=list(AREAS))
     for d in range(1, 31):
         t = (d - 1) / 29
         e = 1 - (1 - t) ** 1.5
@@ -131,11 +180,20 @@ def close_day(s):
 
 
 def ensure_shape(s):
-    """Fill keys missing from older saved files."""
+    """Fill keys missing from older saved files and repair anything a hand-edited file could break."""
+    if "rated" not in s:
+        s["rated"] = list(AREAS) + list(s.get("custom_areas") or {})  # files before version 3 rated every area
     base = _base(s.get("name", "Learner"), s.get("selected", AREAS[:3]), s.get("intensity", "standard"))
     for k, v in base.items():
         s.setdefault(k, v)
     for a in AREAS:
         s["plans"].setdefault(a, copy.deepcopy(SAMPLE_PLANS[a]))
+    for k, info in s["custom_areas"].items():
+        s["plans"].setdefault(k, custom_sample_plan(info))
+    keys = all_keys(s)
+    for h in s["history"]:
+        for a in keys:
+            h["s"].setdefault(a, 50.0)
+    s["selected"] = ordered(s, [a for a in s["selected"] if a in keys])
     s["version"] = VERSION
     return s

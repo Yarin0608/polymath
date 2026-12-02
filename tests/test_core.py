@@ -257,3 +257,93 @@ def test_generic_provider_research_has_no_sources():
     c.client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions('{"a": 1}')))
     assert c.research("p") == ('{"a": 1}', [])
     assert "no web search" in agents.person_prompt("X", can_search=False)
+
+
+# ---------- areas the learner adds
+
+def _learner_with_own_areas():
+    return S.new_learner("Y", ["comm", "fin", "lead"], "standard", {"comm": 60},
+                         [{"name": "Japanese", "focus": "business meetings", "kind": "quiz", "rating": 30},
+                          {"name": "Guitar", "kind": "practice", "rating": 20}])
+
+
+def test_new_learner_with_own_areas():
+    s = _learner_with_own_areas()
+    assert s["selected"] == ["comm", "lead", "fin", "x-japanese", "x-guitar"]
+    assert s["rated"] == s["selected"]
+    assert s["history"][0]["s"]["x-japanese"] == 30 and s["history"][0]["s"]["phys"] == 50
+    assert s["plans"]["x-japanese"]["pending"] and "drill" in s["plans"]["x-guitar"]
+    assert s["custom_areas"]["x-guitar"]["color"] != s["custom_areas"]["x-japanese"]["color"]
+
+
+def test_area_added_later_gets_flat_history_and_can_be_removed():
+    s = S.demo_learner()
+    k = S.add_custom_area(s, "日文", "", "comm", 40)
+    assert k.startswith("x-") and all(h["s"][k] == 40 for h in s["history"])
+    assert s["custom_areas"][k]["added_day"] == S.day(s)
+    S.apply_activity(s, k, 90, "Explained something", 25)
+    S.remove_custom_area(s, k)
+    assert k not in s["custom_areas"] and k not in s["selected"]
+    assert all(k not in h["s"] for h in s["history"]) and all(l["domain"] != k for l in s["log"])
+
+
+def test_old_saved_files_count_every_area_as_rated():
+    s = S.demo_learner()
+    for key in ("custom_areas", "rated"):
+        s.pop(key)
+    s = S.ensure_shape(json.loads(json.dumps(s)))
+    assert s["rated"] == AREAS and s["custom_areas"] == {}
+
+
+def test_starting_level_replaces_placeholder_history():
+    s = _learner_with_own_areas()
+    assert "phys" not in s["rated"]
+    S.close_day(s)
+    S.set_start_level(s, "phys", 72)
+    assert all(h["s"]["phys"] == 72 for h in s["history"]) and "phys" in s["rated"]
+
+
+def test_own_area_names_map_before_core_stems():
+    from polymath.areas import area_key_for
+    custom = {"x-business-communication": {"name": "Business communication"}, "x-art": {"name": "Art"}}
+    assert area_key_for("Business communication", custom) == "x-business-communication"
+    assert area_key_for("Communication", custom) == "comm"
+    assert area_key_for("Leadership (heart of the team)", custom) == "lead"  # "art" inside "heart" doesn't count
+
+
+def test_own_area_plan_prompt_and_practice_plan():
+    s = _learner_with_own_areas()
+    prompt = agents.plan_prompt(s, "x-japanese")
+    assert "Area: Japanese." in prompt and "business meetings" in prompt and '"quiz"' in prompt
+    plan = agents.normalize_plan("x-guitar", {"reading": {"title": "t", "summary": "s", "takeaway": "k"},
+                                              "drill": {"task": "Play the C major scale", "minutes": "25"}}, "practice")
+    assert plan["drill"]["minutes"] == 25
+    assert agents.normalize_plan("x-guitar", {"reading": {"title": "t", "summary": "s", "takeaway": "k"}}, "practice") is None
+    assert agents.practice_performance(20, 20, 5) == 100 and agents.practice_performance(10, 20, 1) == 25
+
+
+def test_research_rates_own_areas_too():
+    s = _learner_with_own_areas()
+    prompt = agents.person_prompt("Someone", True, s["custom_areas"])
+    assert '"Japanese":{"score"' in prompt and "Japanese (business meetings)" in prompt
+    p = agents.normalize_person({"name": "Someone", "ratings": {"Communication": 70, "Leadership": 80,
+                                                                "Japanese": {"score": 90, "evidence": "Fluent."}}},
+                                custom=s["custom_areas"])
+    assert p["v"]["x-japanese"] == 90 and p["v"]["x-guitar"] is None and p["v"]["soft"] is None
+    cmp_ = compare(S.today(s)["s"], p, s["selected"])
+    assert "x-japanese" in cmp_["areas"] and cmp_["enough"]
+
+
+def test_council_maps_own_area_names():
+    s = _learner_with_own_areas()
+    rep = agents.normalize_council({"bridges": [{"insight": "i", "challenge": "c"}],
+                                    "adjustments": {"Japanese": "More keigo.", "Guitar": "Slower tempo.",
+                                                    "Communication": "Shorter."}},
+                                   s["selected"], s["custom_areas"])
+    assert rep["adjustments"] == {"x-japanese": "More keigo.", "x-guitar": "Slower tempo.", "comm": "Shorter."}
+    assert "none yet" in agents.council_prompt(s, {}, None)
+
+
+def test_word_count_handles_chinese_and_japanese():
+    assert agents.word_count("Cash pays the bills.") == 4
+    assert agents.word_count("現金流 matters") == 4
