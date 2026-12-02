@@ -312,3 +312,47 @@ def figure_matches(scores: dict, areas: list) -> list:
         r = 0.0 if flat else pearson(u, [f["v"][a] for a in areas])
         out.append({**f, "r": r, "pct": round((r + 1) / 2 * 100)})
     return sorted(out, key=lambda m: -m["r"])
+
+
+# ---------------------------------------------------------------- compare with a chosen person
+
+def builtin_people():
+    """Built-in role models in the same shape as researched people."""
+    return [{"id": "b-" + f["name"].lower().replace(" ", "-"), "name": f["name"], "years": f["years"],
+             "known_for": f["why"], "v": dict(f["v"]), "evidence": {}, "confidence": "archetype",
+             "sources": [], "custom": False, "type": f["type"]} for f in FIGURES]
+
+
+def rated_areas(person: dict) -> list:
+    return [a for a in AREAS if person["v"].get(a) is not None]
+
+
+def person_type(person: dict):
+    """The person's type from the areas they could be rated on (needs at least 3)."""
+    if person.get("type"):
+        return TYPE[person["type"]]
+    areas = rated_areas(person)
+    if len(areas) < 3:
+        return None
+    return TYPE[type_id_for(person["v"], areas)]
+
+
+def compare(user_scores: dict, person: dict, selected: list) -> dict:
+    """How close a learner is to a person, on the areas both have: shape match and level gaps."""
+    areas = [a for a in selected if person["v"].get(a) is not None]
+    out = {"areas": areas, "enough": len(areas) >= 3}
+    if not out["enough"]:
+        return out
+    u = [user_scores[a] for a in areas]
+    p = [person["v"][a] for a in areas]
+    flat = stdev(u) < 0.5 or stdev(p) < 0.5
+    r = 0.0 if flat else pearson(u, p)
+    gaps = {a: round(person["v"][a] - user_scores[a], 1) for a in areas}
+    out.update({
+        "shape_pct": round((r + 1) / 2 * 100), "r": r,
+        "avg_gap": round(mean([abs(g) for g in gaps.values()]), 1), "gaps": gaps,
+        "closest": min(areas, key=lambda a: abs(gaps[a])),
+        "biggest": max(areas, key=lambda a: gaps[a]),
+        "ahead": [a for a in areas if gaps[a] < 0],
+    })
+    return out

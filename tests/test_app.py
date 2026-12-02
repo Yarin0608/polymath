@@ -43,6 +43,18 @@ class FakeLLM:
                 return p
         return {}
 
+    def research(self, prompt, **k):
+        self.calls.append(prompt)
+        return (json.dumps({"name": "Morris Chang", "years": "1931–", "known_for": "Founded TSMC.",
+                            "ratings": {"Communication": {"score": 70, "evidence": "Speaks often on industry strategy."},
+                                        "Software": {"score": 80, "evidence": "Engineer by training."},
+                                        "Physical strength": {"score": None, "evidence": "No public evidence."},
+                                        "Leadership": {"score": 95, "evidence": "Built TSMC into the largest foundry."},
+                                        "Financial knowledge": {"score": 85, "evidence": "Pioneered the foundry business model."},
+                                        "Creativity": {"score": 80, "evidence": "Invented the pure-play foundry model."}},
+                            "confidence": "high"}),
+                [{"url": "https://example.com/a", "title": "Source A"}])
+
     def check(self):
         return None
 
@@ -56,7 +68,7 @@ def run(at, timeout=30):
 def test_demo_mode_renders_all_tabs(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     at = run(AppTest.from_file("../app.py", default_timeout=30))
-    assert len(at.tabs) == 5
+    assert len(at.tabs) == 6
     md = " ".join(m.value for m in at.markdown)
     assert "The Merchant" in md and "All 16 types" in md
 
@@ -103,3 +115,34 @@ def test_live_paths_with_fake_llm(monkeypatch):
     run(at)
     res = at.session_state["learner"]["done"]["comm"]["ex"]
     assert res["mode"] == "live" and res["clarity"] == 4
+
+
+def test_compare_tab_research_and_gap_button(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(polymath.llm, "LLM", FakeLLM)
+    at = run(AppTest.from_file("../app.py", default_timeout=30))
+    sb = [s for s in at.selectbox if s.label == "Compare with"][0]
+    assert "b-" in sb.value  # starts on the closest built-in role model
+    [t for t in at.text_input if t.label == "Public figure's name"][0].set_value("Morris Chang")
+    [b for b in at.button if b.label == "Research and rate"][0].click()
+    run(at)
+    L = at.session_state["learner"]
+    assert L["people"][0]["name"] == "Morris Chang" and L["compare_with"] == "p-morris-chang"
+    assert L["people"][0]["v"]["phys"] is None and L["people"][0]["sources"]
+    md = " ".join(m.value for m in at.markdown)
+    assert "Morris Chang" in md and "Source A" in md
+    gap_btn = [b for b in at.button if b.label.startswith("Ask the ")][0]
+    gap_btn.click()
+    run(at)
+    adj = at.session_state["learner"]["adjustments"]
+    assert any("Morris Chang" in v["text"] for v in adj.values())
+
+
+def test_sign_in_button_when_google_is_configured(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    at = AppTest.from_file("../app.py", default_timeout=30)
+    at.secrets["auth"] = {"redirect_uri": "http://localhost:8501/oauth2callback", "cookie_secret": "x",
+                          "google": {"client_id": "x", "client_secret": "x",
+                                     "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration"}}
+    run(at)
+    assert any(b.label == "Sign in with Google" for b in at.button)

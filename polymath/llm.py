@@ -56,6 +56,51 @@ class LLM:
             raise LLMError("unreadable", "The model's reply could not be read as JSON.")
         return data
 
+    def research(self, prompt: str, max_searches: int = 5, max_tokens: int = 3000):
+        """Let the model search the web, then answer. Returns (text, sources).
+
+        Uses Anthropic's server-side web search tool; each search is billed to the key's account.
+        """
+        a = self._anthropic
+        tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": max_searches}]
+        messages = [{"role": "user", "content": prompt}]
+        system = "When you have finished searching, reply with one JSON object only, no prose and no code fences."
+        msg = None
+        for _ in range(4):  # the API may pause a long search turn; send it back to continue
+            try:
+                msg = self.client.messages.create(model=self.models["main"], max_tokens=max_tokens, system=system,
+                                                  tools=tools, messages=messages)
+            except a.AuthenticationError as e:
+                raise LLMError("auth", "The API key was rejected. Check that it is correct and has credit.") from e
+            except a.PermissionDeniedError as e:
+                raise LLMError("auth", "This API key isn't allowed to use web search or the model.") from e
+            except a.RateLimitError as e:
+                raise LLMError("rate", "The API is rate-limiting this key. Wait a minute and try again.") from e
+            except a.APIError as e:
+                raise LLMError("other", f"The API returned an error ({type(e).__name__}).") from e
+            if msg.stop_reason != "pause_turn":
+                break
+            messages = [messages[0], {"role": "assistant", "content": msg.content}]
+        text, sources, seen = [], [], set()
+        for block in msg.content:
+            btype = getattr(block, "type", "")
+            if btype == "text":
+                text.append(block.text)
+                for c in getattr(block, "citations", None) or []:
+                    url = getattr(c, "url", None)
+                    if url and url not in seen:
+                        seen.add(url)
+                        sources.append({"url": url, "title": getattr(c, "title", None) or url})
+        if not sources:  # fall back to the search results themselves
+            for block in msg.content:
+                if getattr(block, "type", "") == "web_search_tool_result" and isinstance(block.content, list):
+                    for r in block.content[:6]:
+                        url = getattr(r, "url", None)
+                        if url and url not in seen:
+                            seen.add(url)
+                            sources.append({"url": url, "title": getattr(r, "title", None) or url})
+        return "".join(text).strip(), sources[:8]
+
     def check(self) -> None:
         """Cheap call to confirm the key works."""
         self.text("Reply with the word ok.", tier="fast", max_tokens=5)

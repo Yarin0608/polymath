@@ -21,7 +21,8 @@ from polymath import state as S
 from polymath.areas import AREA, AREAS, INTENSITY, MIN_AREAS
 from polymath.content import SAMPLE_COUNCIL, SAMPLE_PUZZLES
 from polymath.llm import LLM, LLMError, MODEL_FAST, MODEL_MAIN
-from polymath.role_models import FAMILIES, FIGURES, TYPE, TYPES, code_for, describe, figure_matches, POLYMATH_SPREAD
+from polymath.role_models import (FAMILIES, FIGURES, TYPE, TYPES, POLYMATH_SPREAD, builtin_people, code_for, compare,
+                                  describe, figure_matches, person_type, rated_areas)
 from polymath.scoring import round1, scaled_profile, sign
 
 
@@ -91,13 +92,48 @@ def show_flash():
         st.toast(msg, icon=icon)
 
 
+def _secrets_section(name):
+    try:
+        return st.secrets[name] if name in st.secrets else None
+    except Exception:  # no secrets file
+        return None
+
+
+def _export_root_secrets():
+    """Community Cloud exposes top-level secrets as environment variables; do the same for local secrets.toml."""
+    try:
+        for k in ("DATABASE_URL",):
+            if k in st.secrets and isinstance(st.secrets[k], str):
+                os.environ.setdefault(k, st.secrets[k])
+    except Exception:
+        pass
+
+
+_export_root_secrets()
+AUTH_CFG = _secrets_section("auth")
+AUTH = AUTH_CFG is not None
+AUTH_PROVIDER = "google" if AUTH and "google" in AUTH_CFG else None
+
+
+def signed_in():
+    return AUTH and bool(getattr(st.user, "is_logged_in", False))
+
+
+def account_id():
+    return (st.user.get("email") or "").strip().lower() if signed_in() else None
+
+
 def persist():
     L = ss.learner
-    if not L.get("demo"):
-        try:
-            store.save(L)
-        except Exception:
-            flash("Couldn't save to the local database; your progress is still in this session.", "warn")
+    if L.get("demo") or not store.enabled():
+        return
+    lid = account_id()
+    if store.is_shared() and not lid:
+        return  # a shared hosted database only keeps signed-in users' progress
+    try:
+        store.save(L, lid)
+    except Exception:
+        flash("Couldn't save to the database; your progress is still in this session.", "warn")
 
 
 def get_llm():
@@ -121,6 +157,16 @@ def llm_error(e: Exception):
 
 if "learner" not in ss:
     ss.learner = S.demo_learner()
+if signed_in() and store.enabled() and ss.get("_loaded_for") != account_id():
+    ss._loaded_for = account_id()
+    try:
+        saved = store.load(account_id())
+    except Exception:
+        saved = None
+        flash("Couldn't reach the database to load your saved progress.", "warn")
+    if saved:
+        ss.learner = S.ensure_shape(saved)
+        ss.learner["demo"] = False
 L = S.ensure_shape(ss.learner)
 ss.setdefault("timers", {})
 llm = get_llm()
@@ -133,6 +179,26 @@ with st.sidebar:
     st.markdown("### ⬢ Polymath")
     st.caption("A multi-agent coach for growth across several areas.")
 
+    if AUTH:
+        st.markdown("**Account**")
+        if signed_in():
+            st.write(f"Signed in as {esc(st.user.get('name') or account_id())}  \n{esc(account_id())}")
+            if not store.enabled():
+                st.caption("No database is set up, so progress isn't kept between visits. Download it below.")
+            elif L.get("demo"):
+                st.caption("You're viewing the demo. Start a new learner to save your own progress to your account.")
+            if st.button("Sign out", width="stretch"):
+                st.logout()
+        else:
+            if st.button("Sign in with Google", type="primary", width="stretch"):
+                if AUTH_PROVIDER:
+                    st.login(AUTH_PROVIDER)
+                else:
+                    st.login()
+            st.caption("Sign in to keep your progress across visits and devices. "
+                       "Polymath only receives your name and email address.")
+        st.divider()
+
     st.markdown("**Learner**")
     st.write(f"{esc(L['name'])} · Day {S.day(L)}" + (" · demo" if L.get("demo") else ""))
     c1, c2 = st.columns(2)
@@ -142,7 +208,7 @@ with st.sidebar:
         st.rerun()
     with st.popover("New learner", width="stretch"):
         with st.form("new_learner"):
-            name = st.text_input("Name", max_chars=40)
+            name = st.text_input("Name", max_chars=40, value=(st.user.get("name") or "") if signed_in() else "")
             sel = st.multiselect("Areas to train", AREAS, default=["comm", "fin", "crea"],
                                  format_func=lambda a: AREA[a]["name"])
             inten = st.radio("Intensity", list(INTENSITY), index=1, horizontal=True,
@@ -161,10 +227,10 @@ with st.sidebar:
                     persist()
                     st.rerun()
 
-    if store.db_path():
-        names = store.names()
-        if names:
-            pick = st.selectbox("Saved learners", names, index=None, placeholder="Open a saved learner")
+    if store.enabled() and not store.is_shared() and not AUTH:
+        saved_ids = store.ids()
+        if saved_ids:
+            pick = st.selectbox("Saved learners", saved_ids, index=None, placeholder="Open a saved learner")
             if pick and st.button("Open", width="stretch"):
                 ss.learner = S.ensure_shape(store.load(pick))
                 st.rerun()
@@ -183,7 +249,7 @@ with st.sidebar:
                 llm_error(e)
     else:
         st.info("Demo mode: sample tasks and offline estimates. Paste a key to run the agents live.", icon="⚪")
-    st.caption(f"Models: {MODEL_MAIN} for grading and the council; {MODEL_FAST} for plans and chat. "
+    st.caption(f"Models: {MODEL_MAIN} for grading, research and the council; {MODEL_FAST} for plans and chat. "
                "Calls are billed to the key's account.")
 
     st.divider()
@@ -200,10 +266,16 @@ with st.sidebar:
                 raise ValueError
             ss.learner = S.ensure_shape(data)
             ss.learner["demo"] = False
+            persist()
             st.rerun()
         except (ValueError, json.JSONDecodeError):
             st.error("That file isn't a Polymath progress file.")
-    st.caption("On the hosted app, progress lives in this browser session only. Download it to keep it.")
+    if signed_in() and store.enabled():
+        st.caption("Your progress is saved to your account automatically.")
+    elif store.enabled() and not store.is_shared():
+        st.caption("Progress is saved to the local database automatically.")
+    else:
+        st.caption("Without sign-in, progress lives in this browser session only. Download it to keep it.")
 
 
 # ------------------------------------------------------------------ header
@@ -226,8 +298,8 @@ with h5:
     st.metric("XP today", f"{L['xp_today']} / {I['goal']}")
     st.progress(min(1.0, L["xp_today"] / I["goal"]))
 
-tab_today, tab_progress, tab_type, tab_council, tab_setup = st.tabs(
-    ["Today", "Progress", "Your type", "Council", "Setup"])
+tab_today, tab_compare, tab_progress, tab_type, tab_council, tab_setup = st.tabs(
+    ["Today", "Compare", "Progress", "Your type", "Council", "Setup"])
 
 
 # ------------------------------------------------------------------ Today
@@ -573,7 +645,7 @@ with tab_today:
 
 # ------------------------------------------------------------------ Progress
 
-def radar(areas, series):
+def radar(areas, series, height=430):
     fig = go.Figure()
     theta = [AREA[a]["short"] for a in areas] + [AREA[areas[0]]["short"]]
     for s_ in series:
@@ -587,7 +659,7 @@ def radar(areas, series):
                                                  tickfont=dict(size=10, color=MUTED)),
                                  angularaxis=dict(gridcolor="#D8DCD3", tickfont=dict(size=13), rotation=90, direction="clockwise")),
                       showlegend=True, legend=dict(orientation="h", y=-0.12), margin=dict(l=90, r=90, t=30, b=20),
-                      height=430, paper_bgcolor="rgba(0,0,0,0)")
+                      height=height, paper_bgcolor="rgba(0,0,0,0)")
     return fig
 
 
@@ -638,18 +710,167 @@ with tab_progress:
                                {"Change": st.column_config.NumberColumn(format="%+.1f")})
 
 
+# ------------------------------------------------------------------ Compare
+
+def people_index():
+    people = list(L.get("people", [])) + builtin_people()
+    return {p["id"]: p for p in people}
+
+
+def research_new(name):
+    with st.spinner(f"Searching the web and rating {name}… this takes about 20–60 seconds."):
+        try:
+            p = agents.research_person(llm, name, S.day(L))
+        except agents.PersonError as e:
+            st.warning(str(e))
+            return
+        except Exception as e:
+            llm_error(e)
+            return
+    L["people"] = [x for x in L.get("people", []) if x["id"] != p["id"]][-11:] + [p]
+    L["compare_with"] = p["id"]
+    persist()
+    flash(f"Added {p['name']}.", "ok")
+    st.rerun()
+
+
+with tab_compare:
+    st.caption("Pick anyone to compare your skill profile with. The 35 built-in role models are ready to use. "
+               "To add someone new, the research agent searches the web and rates them on the six areas.")
+    idx = people_index()
+    you = S.today(L)["s"]
+    if L.get("compare_with") not in idx:
+        best = figure_matches(you, L["selected"])[0]["name"]
+        L["compare_with"] = next(pid for pid, p in idx.items() if p["name"] == best)
+    ids = list(idx)
+
+    s1, s2 = st.columns([2, 1], gap="medium")
+    with s1:
+        pick = st.selectbox(
+            "Compare with", ids, index=ids.index(L["compare_with"]),
+            format_func=lambda pid: f"{idx[pid]['name']} · " + ("researched by AI" if idx[pid].get("custom") else "built-in role model"))
+        if pick != L["compare_with"]:
+            L["compare_with"] = pick
+            persist()
+            st.rerun()
+    with s2:
+        with st.popover("Add a person", width="stretch"):
+            with st.form("add_person", clear_on_submit=True):
+                new_name = st.text_input("Public figure's name", placeholder="e.g. Morris Chang, Serena Williams",
+                                         max_chars=80)
+                go_btn = st.form_submit_button("Research and rate", type="primary", disabled=not LIVE)
+            if not LIVE:
+                st.caption("Paste an API key in the sidebar to research someone new.")
+            else:
+                st.caption("Public figures only. The agent uses web search (about 1¢ per search, billed to your key) "
+                           "and rates documented public work, not private life.")
+            if go_btn and new_name.strip():
+                existing = next((p for p in L.get("people", []) if p["name"].lower() == new_name.strip().lower()), None)
+                if existing:
+                    L["compare_with"] = existing["id"]
+                    persist()
+                    st.rerun()
+                research_new(new_name.strip())
+
+    P = idx[L["compare_with"]]
+    cmp_ = compare(you, P, L["selected"])
+    ptype = person_type(P)
+
+    if not cmp_["enough"]:
+        st.warning(f"{P['name']} could be rated on fewer than three of your selected areas, so there's no shape to "
+                   "compare. Add areas in Setup or pick someone else.")
+    else:
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Shape match", f"{cmp_['shape_pct']}%", help="Pearson correlation of the two profiles, as 0–100%. Compares shape, not level.")
+        m2.metric("Average gap", f"{cmp_['avg_gap']:.1f} pts", help="Average distance between your score and theirs, per area.")
+        m3.metric(f"Closest: {AREA[cmp_['closest']]['short']}", f"{cmp_['gaps'][cmp_['closest']]:+.1f} pts",
+                  help="Their score minus yours in the area where you are closest.")
+        m4.metric(f"Biggest gap: {AREA[cmp_['biggest']]['short']}", f"{cmp_['gaps'][cmp_['biggest']]:+.1f} pts",
+                  help="Their score minus yours in the area where they are furthest ahead.")
+
+        c1, c2 = st.columns([1.05, 1], gap="large")
+        with c1:
+            st.plotly_chart(radar(cmp_["areas"], [
+                {"name": P["name"], "v": {a: P["v"][a] for a in cmp_["areas"]}, "color": "#B26A12", "w": 2.2,
+                 "dash": "dot" if not P.get("custom") else None},
+                {"name": f"You (Day {S.day(L)})", "v": you, "color": ACCENT, "fill": "toself",
+                 "fillcolor": "rgba(43,58,103,0.16)", "w": 2.4, "dots": True},
+            ], height=440), width="stretch")
+        with c2:
+            fam_c = FAMILIES[ptype["family"]]["color"] if ptype else MUTED
+            badge = ("Hand-set archetype" if not P.get("custom")
+                     else f"AI estimate · {P['confidence']} confidence · researched on Day {P.get('researched_day') or '?'}")
+            st.markdown(f"<div class='pm-type' style='--c:{fam_c}'><div class='pm-label'>{esc(badge)}</div>"
+                        f"<h2 style='font-size:26px'>{esc(P['name'])}</h2>"
+                        f"<div class='pm-code'>{esc(P['years'])}"
+                        + (f" · {esc(ptype['name'])} · {esc(code_for(ptype['id']))}" if ptype else "") +
+                        f"</div><p style='margin:8px 0 0'>{esc(P['known_for'])}</p></div>", unsafe_allow_html=True)
+            ahead = [AREA[a]["short"] for a in cmp_["ahead"]]
+            summary = (f"Your shape matches {P['name']}'s at **{cmp_['shape_pct']}%**. You're closest in "
+                       f"**{AREA[cmp_['closest']]['name']}** and furthest behind in **{AREA[cmp_['biggest']]['name']}** "
+                       f"({cmp_['gaps'][cmp_['biggest']]:+.1f} points).")
+            if ahead:
+                summary += f" You're already ahead in {', '.join(ahead)}."
+            st.write("")
+            st.markdown(summary)
+            big = cmp_["biggest"]
+            if cmp_["gaps"][big] > 0 and big in L["selected"]:
+                if st.button(f"Ask the {AREA[big]['agent']} to close the {AREA[big]['short']} gap", width="stretch",
+                             help="Sets a curriculum adjustment that the agent's next plan must apply."):
+                    ev = P["evidence"].get(big) or P["known_for"]
+                    L["adjustments"][big] = {
+                        "text": f"Help the learner close the gap with {P['name']} in {AREA[big]['name']} "
+                                f"({P['v'][big]} vs {you[big]:.0f}); build the skills behind this: {ev}",
+                        "day": S.day(L), "applied": False}
+                    persist()
+                    flash(f"The {AREA[big]['agent']} will apply this in its next plan.", "ok")
+                    st.rerun()
+
+        rows = []
+        for a in AREAS:
+            them = P["v"].get(a)
+            mine = a in L["selected"]
+            row = {"Area": AREA[a]["name"], P["name"]: "–" if them is None else str(them),
+                   "You": f"{you[a]:.1f}" if mine else "not trained",
+                   "Gap": f"{them - you[a]:+.1f}" if (them is not None and mine) else "–"}
+            if P.get("custom"):
+                row["Evidence"] = P["evidence"].get(a) or ("No public evidence to rate" if them is None else "–")
+            rows.append(row)
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
+                     column_config={"Gap": st.column_config.TextColumn(help="Their score minus yours"),
+                                    "Evidence": st.column_config.TextColumn(width="large")})
+        if P.get("sources"):
+            st.markdown("**Sources the research agent used**")
+            for src_ in P["sources"]:
+                st.markdown(f"- [{esc(src_['title'])}]({src_['url']})")
+    if P.get("custom"):
+        if st.button(f"Remove {P['name']} from your list"):
+            L["people"] = [x for x in L["people"] if x["id"] != P["id"]]
+            L["compare_with"] = None
+            persist()
+            st.rerun()
+    st.caption("Ratings of real people are AI estimates from public sources on a 0–100 scale, where 50 is a competent "
+               "professional and 90+ is among the best of their era. They can be wrong; check the sources. "
+               "Built-in role models use hand-set archetype profiles.")
+
+
 # ------------------------------------------------------------------ Your type
 
 with tab_type:
     t, fam = TI["type"], TI["family"]
     c = fam["color"]
     edge = TI["growth_edge"]
-    st.markdown(
+    tc1, tc2 = st.columns([1.2, 1], gap="large")
+    tc1.markdown(
         f"<div class='pm-type' style='--c:{c}'>"
         f"<div class='pm-label'>Your role-model type · {esc(fam['name'])} family</div>"
         f"<h2>{esc(t['name'])}</h2><div class='pm-code'>{esc(TI['full_code'])}</div>"
         f"<p style='font-size:17px;margin:8px 0 4px'><b>{esc(t['tagline'])}</b></p>"
         f"<p style='margin:0;max-width:70ch'>{esc(t['desc'])}</p></div>", unsafe_allow_html=True)
+    with tc2:
+        st.plotly_chart(radar(L["selected"], [
+            {"name": f"Your skills (Day {S.day(L)})", "v": S.today(L)["s"], "color": c, "fill": "toself",
+             "fillcolor": "rgba(43,58,103,0.12)", "w": 2.4, "dots": True}], height=330), width="stretch")
     st.write("")
     k1, k2, k3, k4 = st.columns(4)
     with k1:

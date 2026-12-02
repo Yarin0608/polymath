@@ -8,7 +8,8 @@ from polymath import agents, state as S
 from polymath.areas import AREAS
 from polymath.content import SAMPLE_PLANS, SAMPLE_PUZZLES
 from polymath.llm import parse_json
-from polymath.role_models import FIGURES, TYPES, TYPE, code_for, describe, figure_matches, type_id_for
+from polymath.role_models import (FIGURES, TYPES, TYPE, builtin_people, code_for, compare, describe,
+                                  figure_matches, person_type, type_id_for)
 from polymath.scoring import expected, pearson, update
 
 
@@ -164,3 +165,39 @@ def test_offline_graders():
 def test_parse_json_tolerates_prose():
     assert parse_json('Here you go: {"a": 1} thanks') == {"a": 1}
     assert parse_json("no json") is None
+
+
+
+# ---------- comparing with a chosen person
+
+def test_normalize_person_handles_nulls_and_errors():
+    j = {"name": "Test Person", "years": "1950–", "known_for": "x",
+         "ratings": {"Communication": {"score": 80, "evidence": "a"}, "Software": {"score": None, "evidence": "b"},
+                     "Leadership": {"score": 90, "evidence": "c"}, "Financial knowledge": {"score": "70", "evidence": "d"},
+                     "Creativity": {"score": 120, "evidence": "e"}}, "confidence": "high"}
+    p = agents.normalize_person(j, [{"url": "u", "title": "t"}], 31)
+    assert p["v"]["soft"] is None and p["v"]["phys"] is None and p["v"]["crea"] == 100 and p["v"]["fin"] == 70
+    assert person_type(p)["id"] == "visionary"  # lead 90 + crea 100 among rated areas
+    with pytest.raises(agents.PersonError):
+        agents.normalize_person({"error": "This is a private individual."})
+    with pytest.raises(agents.PersonError):
+        agents.normalize_person({"name": "X", "ratings": {"Communication": {"score": 50}}})
+
+
+def test_compare_uses_shared_areas_only():
+    you = {"comm": 60, "soft": 40, "phys": 50, "lead": 50, "fin": 70, "crea": 55}
+    person = {"v": {"comm": 90, "soft": None, "phys": None, "lead": 80, "fin": 95, "crea": 70}}
+    c = compare(you, person, ["comm", "soft", "lead", "fin", "crea"])
+    assert c["areas"] == ["comm", "lead", "fin", "crea"] and c["enough"]
+    assert c["biggest"] == "comm" and c["gaps"]["fin"] == 25
+    assert not compare(you, person, ["soft", "phys", "comm"])["enough"]
+
+
+def test_builtin_people_match_figures():
+    bp = builtin_people()
+    assert len(bp) == len(FIGURES) and all(person_type(p)["id"] == f["type"] for p, f in zip(bp, FIGURES))
+
+
+def test_research_prompt_restricts_to_public_figures():
+    pr = agents.person_prompt("Someone")
+    assert "public figures" in pr and "private" in pr and "minor" in pr

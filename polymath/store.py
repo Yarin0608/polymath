@@ -1,50 +1,86 @@
-"""Optional SQLite storage for local runs.
+"""Optional database storage for learners.
 
-Enabled only when POLYMATH_DB_PATH is set. On a shared host (such as Streamlit
-Community Cloud) leave it unset: each visitor's progress then stays in their own
-browser session, and they can export and import it as a JSON file.
+- DATABASE_URL (for example a free Supabase Postgres database) keeps progress for signed-in users on a
+  hosted app. On Streamlit Community Cloud, put it at the top level of the app's secrets.
+- POLYMATH_DB_PATH keeps progress in a local SQLite file when running on your own computer.
+- With neither, progress lives in the browser session and can be downloaded as JSON.
+
+Rows are keyed by learner id: the Google account email when signed in, otherwise the learner's name.
 """
 
 import json
 import os
-import sqlite3
 from datetime import datetime, timezone
 
-
-def db_path():
-    return os.environ.get("POLYMATH_DB_PATH") or None
-
-
-def _conn(path):
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    c = sqlite3.connect(path)
-    c.execute("CREATE TABLE IF NOT EXISTS learners (name TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at TEXT NOT NULL)")
-    return c
+_engine = None
+_engine_url = None
 
 
-def save(state: dict, path=None):
-    path = path or db_path()
-    if not path:
+def db_url():
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if url:
+        return "postgresql://" + url[len("postgres://"):] if url.startswith("postgres://") else url
+    path = os.environ.get("POLYMATH_DB_PATH", "").strip()
+    if path:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        return f"sqlite:///{path}"
+    return None
+
+
+def enabled():
+    return db_url() is not None
+
+
+def is_shared():
+    """True when the database is a hosted one shared by every visitor."""
+    return bool(os.environ.get("DATABASE_URL", "").strip())
+
+
+def _eng():
+    global _engine, _engine_url
+    from sqlalchemy import create_engine, text
+    url = db_url()
+    if url is None:
+        return None
+    if _engine is None or _engine_url != url:
+        _engine = create_engine(url, pool_pre_ping=True)
+        _engine_url = url
+        with _engine.begin() as c:
+            c.execute(text("CREATE TABLE IF NOT EXISTS learner_state (id VARCHAR(320) PRIMARY KEY, "
+                           "name VARCHAR(200) NOT NULL, state TEXT NOT NULL, updated_at VARCHAR(40) NOT NULL)"))
+    return _engine
+
+
+def save(state: dict, learner_id: str | None = None) -> bool:
+    from sqlalchemy import text
+    eng = _eng()
+    if eng is None:
         return False
-    with _conn(path) as c:
-        c.execute("INSERT INTO learners(name, state, updated_at) VALUES (?, ?, ?) "
-                  "ON CONFLICT(name) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at",
-                  (state["name"], json.dumps(state), datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    lid = learner_id or state["name"]
+    row = {"id": lid, "name": state["name"], "state": json.dumps(state),
+           "t": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    with eng.begin() as c:
+        n = c.execute(text("UPDATE learner_state SET name=:name, state=:state, updated_at=:t WHERE id=:id"), row).rowcount
+        if not n:
+            c.execute(text("INSERT INTO learner_state (id, name, state, updated_at) VALUES (:id, :name, :state, :t)"), row)
     return True
 
 
-def load(name: str, path=None):
-    path = path or db_path()
-    if not path:
+def load(learner_id: str):
+    from sqlalchemy import text
+    eng = _eng()
+    if eng is None:
         return None
-    with _conn(path) as c:
-        row = c.execute("SELECT state FROM learners WHERE name = ?", (name,)).fetchone()
+    with eng.begin() as c:
+        row = c.execute(text("SELECT state FROM learner_state WHERE id=:id"), {"id": learner_id}).fetchone()
     return json.loads(row[0]) if row else None
 
 
-def names(path=None):
-    path = path or db_path()
-    if not path:
+def ids() -> list:
+    """Saved learner ids, newest first. Only shown in the app for a local, single-user database."""
+    from sqlalchemy import text
+    eng = _eng()
+    if eng is None:
         return []
-    with _conn(path) as c:
-        return [r[0] for r in c.execute("SELECT name FROM learners ORDER BY updated_at DESC")]
+    with eng.begin() as c:
+        return [r[0] for r in c.execute(text("SELECT id FROM learner_state ORDER BY updated_at DESC"))]

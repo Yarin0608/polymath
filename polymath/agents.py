@@ -309,6 +309,81 @@ def normalize_puzzle(j):
     return {"title": _s(j.get("title"), 80) or "Match the terms", "pairs": clean}
 
 
+# ---------------------------------------------------------------- research a person to compare with
+
+PERSON_AREAS = {"comm": "Communication", "soft": "Software (technical and engineering fluency of their era)",
+                "phys": "Physical strength (documented athletic or physically demanding feats)", "lead": "Leadership",
+                "fin": "Financial knowledge", "crea": "Creativity"}
+
+
+def person_prompt(name: str) -> str:
+    areas = "\n".join(f"- {v}" for v in PERSON_AREAS.values())
+    return (
+        "You are Polymath's research agent. A learner wants to compare their skill profile with "
+        f'"{name}". Use web search to find evidence from this person\'s documented public work, then rate them.\n'
+        "Rules:\n"
+        "- Only rate well-known public figures, living or historical, from their documented public work and "
+        "achievements. If the name is a private individual, a minor, or you can't find reliable public information, "
+        'return {"error": "one short sentence explaining why"}.\n'
+        "- If the name could mean several people, rate the most widely known one and say who in known_for.\n"
+        "- Use nothing about health, family, private life or other personal matters.\n"
+        "- Rate on one scale for everyone, 0-100: 50 = a competent professional in that area, 75 = recognised as "
+        "strong, 90+ = among the best of their era. Use null when public evidence is too thin to rate.\n"
+        f"Areas:\n{areas}\n"
+        "Reply with only this JSON object:\n"
+        '{"name":"name as commonly known","years":"birth year–death year, or birth year– if living",'
+        '"known_for":"one sentence","ratings":{"Communication":{"score":0,"evidence":"one sentence of evidence"},'
+        '"Software":{"score":0,"evidence":"..."},"Physical strength":{"score":null,"evidence":"..."},'
+        '"Leadership":{"score":0,"evidence":"..."},"Financial knowledge":{"score":0,"evidence":"..."},'
+        '"Creativity":{"score":0,"evidence":"..."}},"confidence":"low, medium or high"}'
+    )
+
+
+class PersonError(Exception):
+    pass
+
+
+def normalize_person(j, sources=None, day=None):
+    """Validate a researched profile. Raises PersonError with a readable reason if it can't be used."""
+    if not isinstance(j, dict):
+        raise PersonError("The research agent's answer couldn't be read.")
+    if j.get("error"):
+        raise PersonError(_s(str(j["error"]), 300) or "The research agent declined to rate this name.")
+    name = _s(j.get("name"), 80)
+    ratings = j.get("ratings")
+    if not name or not isinstance(ratings, dict):
+        raise PersonError("The research agent's answer was incomplete.")
+    v, evidence = {}, {}
+    for label, item in ratings.items():
+        k = area_key_for(label)
+        if not k:
+            continue
+        item = item if isinstance(item, dict) else {"score": item}
+        score = item.get("score")
+        try:
+            v[k] = None if score is None else max(0, min(100, int(round(float(score)))))
+        except (TypeError, ValueError):
+            v[k] = None
+        evidence[k] = _s(item.get("evidence"), 300) or ""
+    for a in AREA:
+        v.setdefault(a, None)
+        evidence.setdefault(a, "")
+    if sum(x is not None for x in v.values()) < 3:
+        raise PersonError("There wasn't enough public evidence to rate at least three areas.")
+    conf = (_s(j.get("confidence"), 10) or "medium").lower()
+    return {"id": "p-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"), "name": name,
+            "years": _s(j.get("years"), 30) or "", "known_for": _s(j.get("known_for"), 300) or "",
+            "v": v, "evidence": evidence, "confidence": conf if conf in ("low", "medium", "high") else "medium",
+            "sources": (sources or [])[:8], "researched_day": day, "custom": True}
+
+
+def research_person(llm, name, day=None):
+    """Search the web and rate a public figure on the six areas."""
+    text, sources = llm.research(person_prompt(name))
+    from .llm import parse_json
+    return normalize_person(parse_json(text), sources, day)
+
+
 # ---------------------------------------------------------------- council
 
 def memo_prompt(s, a):

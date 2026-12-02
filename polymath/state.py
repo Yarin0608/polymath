@@ -30,6 +30,7 @@ def _base(name, selected, intensity):
         "plans": {a: copy.deepcopy(SAMPLE_PLANS[a]) for a in AREAS},
         "plan_history": {a: [] for a in AREAS},
         "done": {}, "adjustments": {}, "council": None, "puzzle": None, "chats": {},
+        "people": [], "compare_with": None,
         "demo": False,
     }
 
