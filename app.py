@@ -13,12 +13,30 @@ import re
 import time
 from pathlib import Path
 
+import sys
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from polymath import agents, auth, store, vault
-from polymath import state as S
+
+def _drop_changed_modules():
+    """Streamlit Cloud pulls a new commit into the running app but can keep older copies of our modules in memory,
+    which breaks imports of anything new. If any file in polymath/ changed since the last run, forget the cached
+    modules so the imports below load the current files."""
+    pkg = Path(__file__).resolve().parent / "polymath"
+    now = {f.name: f.stat().st_mtime for f in pkg.glob("*.py")}
+    before = getattr(sys, "_polymath_mtimes", None)
+    if before is not None and before != now:
+        for name in [m for m in sys.modules if m == "polymath" or m.startswith("polymath.")]:
+            del sys.modules[name]
+    sys._polymath_mtimes = now
+
+
+_drop_changed_modules()
+
+from polymath import agents, auth, store, vault  # noqa: E402
+from polymath import state as S  # noqa: E402
 from polymath.areas import (AREA, AREAS, CUSTOM_COLORS, CUSTOM_KINDS, DEFAULT_WEIGHT, MAX_OWN_TOPICS, TOPICS,
                             next_weight, INTENSITY, MAX_CUSTOM, MIN_AREAS, MIN_CORE, all_keys, area_map,
                             clean_name, core_of, name_taken, ordered)
@@ -209,7 +227,7 @@ def get_llm():
             ss.pop("_llm", None)
             return None
         provider, key, model, base_url = env
-    sig = hashlib.sha256(f"{provider}|{model}|{base_url}|{key}".encode()).hexdigest()  # no second copy of the key
+    sig = hashlib.sha256(f"{provider}|{model}|{base_url}|{key}|{id(make_llm)}".encode()).hexdigest()  # no second copy of the key
     if ss.get("_llm_sig") != sig or "_llm" not in ss:
         try:
             ss._llm = make_llm(provider, key, model, base_url)
