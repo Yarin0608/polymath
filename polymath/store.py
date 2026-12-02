@@ -6,6 +6,8 @@
 - With neither, progress lives in the browser session and can be downloaded as JSON.
 
 Rows are keyed by learner id: the Google account email when signed in, otherwise the learner's name.
+API keys that signed-in users choose to save live in a separate table, api_keys, already encrypted
+(see vault.py), so they never appear in a learner's progress or in a downloaded progress file.
 """
 
 import json
@@ -48,6 +50,8 @@ def _eng():
         with _engine.begin() as c:
             c.execute(text("CREATE TABLE IF NOT EXISTS learner_state (id VARCHAR(320) PRIMARY KEY, "
                            "name VARCHAR(200) NOT NULL, state TEXT NOT NULL, updated_at VARCHAR(40) NOT NULL)"))
+            c.execute(text("CREATE TABLE IF NOT EXISTS api_keys (id VARCHAR(320) PRIMARY KEY, "
+                           "token TEXT NOT NULL, updated_at VARCHAR(40) NOT NULL)"))
     return _engine
 
 
@@ -84,3 +88,35 @@ def ids() -> list:
         return []
     with eng.begin() as c:
         return [r[0] for r in c.execute(text("SELECT id FROM learner_state ORDER BY updated_at DESC"))]
+
+
+def save_key(account: str, token: str) -> bool:
+    """Store an already-encrypted key record for an account, replacing any earlier one."""
+    from sqlalchemy import text
+    eng = _eng()
+    if eng is None:
+        return False
+    row = {"id": account, "token": token, "t": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    with eng.begin() as c:
+        if not c.execute(text("UPDATE api_keys SET token=:token, updated_at=:t WHERE id=:id"), row).rowcount:
+            c.execute(text("INSERT INTO api_keys (id, token, updated_at) VALUES (:id, :token, :t)"), row)
+    return True
+
+
+def load_key(account: str):
+    from sqlalchemy import text
+    eng = _eng()
+    if eng is None:
+        return None
+    with eng.begin() as c:
+        row = c.execute(text("SELECT token FROM api_keys WHERE id=:id"), {"id": account}).fetchone()
+    return row[0] if row else None
+
+
+def delete_key(account: str):
+    from sqlalchemy import text
+    eng = _eng()
+    if eng is None:
+        return
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM api_keys WHERE id=:id"), {"id": account})

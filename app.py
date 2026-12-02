@@ -16,7 +16,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from polymath import agents, store
+from polymath import agents, auth, store, vault
 from polymath import state as S
 from polymath.areas import (AREA, AREAS, CUSTOM_KINDS, INTENSITY, MAX_CUSTOM, MIN_AREAS, MIN_CORE, all_keys, area_map,
                             clean_name, core_of, name_taken, ordered)
@@ -103,7 +103,7 @@ def _secrets_section(name):
 def _export_root_secrets():
     """Community Cloud exposes top-level secrets as environment variables; do the same for local secrets.toml."""
     try:
-        for k in ("DATABASE_URL",):
+        for k in ("DATABASE_URL", vault.ENV):
             if k in st.secrets and isinstance(st.secrets[k], str):
                 os.environ.setdefault(k, st.secrets[k])
     except Exception:
@@ -117,11 +117,16 @@ AUTH_PROVIDER = "google" if AUTH and "google" in AUTH_CFG else None
 
 
 def signed_in():
-    return AUTH and bool(getattr(st.user, "is_logged_in", False))
+    return AUTH and auth.user() is not None
 
 
 def account_id():
-    return (st.user.get("email") or "").strip().lower() if signed_in() else None
+    return auth.user()["email"] if signed_in() else None
+
+
+def can_save_key():
+    """Signed-in users can keep an encrypted key on their account when the owner set up a database and secret."""
+    return signed_in() and store.enabled() and vault.enabled()
 
 
 def persist():
@@ -137,14 +142,22 @@ def persist():
         flash("Couldn't save to the database; your progress is still in this session.", "warn")
 
 
-def get_llm():
-    """A client for the pasted key and chosen provider, or for a key in the environment on local runs."""
+def pasted_key():
+    """The key, provider, model and base URL typed into the sidebar, or None."""
     key = (ss.get("api_key") or "").strip()
-    if key:
-        choice = ss.get("provider_choice", "auto")
-        provider = detect_provider(key) if choice == "auto" else choice
-        model = (ss.get("model_name") or "").strip() or None if provider != "anthropic" else None
-        base_url = (ss.get("base_url") or "").strip() or None
+    if not key:
+        return None
+    choice = ss.get("provider_choice", "auto")
+    provider = detect_provider(key) if choice == "auto" else choice
+    model = (ss.get("model_name") or "").strip() or None if provider != "anthropic" else None
+    return {"provider": provider, "key": key, "model": model, "base_url": (ss.get("base_url") or "").strip() or None}
+
+
+def get_llm():
+    """A client for the pasted key, else the key saved to the user's account, else a key in the environment."""
+    rec = pasted_key() or (ss.get("_saved_key") if can_save_key() else None)
+    if rec:
+        provider, key, model, base_url = rec["provider"], rec["key"], rec.get("model"), rec.get("base_url")
     else:
         env = from_env()
         if not env:
@@ -175,6 +188,17 @@ if "learner" not in ss:
     ss.ob_from = "first"
 if signed_in() and store.enabled() and ss.get("_loaded_for") != account_id():
     ss._loaded_for = account_id()
+    ss._saved_key = None
+    if vault.enabled():
+        try:
+            token = store.load_key(account_id())
+        except Exception:
+            token = None
+        if token:
+            ss._saved_key = vault.open_(account_id(), token)
+            if ss._saved_key is None:
+                flash("Your saved API key couldn't be unlocked (the app's encryption secret may have changed). "
+                      "Paste it again and save it.", "warn")
     try:
         saved = store.load(account_id())
     except Exception:
@@ -202,7 +226,7 @@ with st.sidebar:
     if AUTH:
         st.markdown("**Account**")
         if signed_in():
-            st.write(f"Signed in as {esc(st.user.get('name') or account_id())}  \n{esc(account_id())}")
+            st.write(f"Signed in as {esc(auth.user()['name'] or account_id())}  \n{esc(account_id())}")
             if not store.enabled():
                 st.caption("No database is set up, so progress isn't kept between visits. Download it below.")
             elif L.get("demo"):
@@ -247,12 +271,28 @@ with st.sidebar:
 
     st.divider()
     st.markdown("**AI provider and key**")
+    saved = ss.get("_saved_key") if can_save_key() else None
+    if saved:
+        st.markdown(f"🔐 Saved to your account: **{PROVIDERS[saved['provider']]['label']}** · "
+                    f"`{vault.hint(saved['key'])}`" + (f" · {esc(saved['model'])}" if saved.get("model") else ""))
+        st.caption("Used whenever the key field below is empty. Paste another key to use that one instead.")
+        if st.button("Delete saved key", width="stretch"):
+            try:
+                store.delete_key(account_id())
+                ss._saved_key = None
+                flash("Deleted the key saved to your account.", "ok")
+            except Exception:
+                flash("Couldn't reach the database; the key is still saved. Try again.", "warn")
+            st.rerun()
+    if ss.pop("_clear_key_field", False):
+        ss.api_key = ""  # the saved copy is used from now on, so the key needn't sit in the page
     prov_opts = ["auto"] + list(PROVIDERS)
     st.selectbox("Provider", prov_opts, key="provider_choice", label_visibility="collapsed",
                  format_func=lambda p: "Detect from key" if p == "auto" else PROVIDERS[p]["label"])
     st.text_input("API key", type="password", key="api_key", label_visibility="collapsed",
-                  placeholder="Paste an API key (Anthropic, OpenRouter, OpenAI…)",
-                  help="Used only for this browser session. It is not saved or logged.")
+                  placeholder="Paste a different key" if saved else "Paste an API key (Anthropic, OpenRouter, OpenAI…)",
+                  help="Used for this browser session. It is saved only if you sign in and click "
+                       "Save key to my account; it is never logged.")
     _key = (ss.get("api_key") or "").strip()
     _prov = (detect_provider(_key) if ss.get("provider_choice", "auto") == "auto" else ss.get("provider_choice")) if _key else None
     if _prov and _prov != "anthropic":
@@ -276,6 +316,23 @@ with st.sidebar:
                 st.toast("The key works.", icon="✅")
             except Exception as e:
                 llm_error(e)
+        if pasted_key() and can_save_key():
+            if st.button("Save key to my account", width="stretch",
+                         help="Encrypted before it is stored, and only ever used for your account."):
+                try:
+                    llm.check()  # don't save a key that doesn't work
+                    rec = pasted_key()
+                    store.save_key(account_id(), vault.seal(account_id(), rec))
+                    ss._saved_key = rec
+                    ss._clear_key_field = True
+                    flash("Key saved to your account, encrypted. You won't need to paste it again.", "ok")
+                    st.rerun()
+                except LLMError as e:
+                    st.error(f"Not saved: {e}")
+                except Exception:
+                    st.error("Not saved: couldn't reach the database. Try again.")
+        elif pasted_key() and signed_in() and not can_save_key():
+            st.caption("Saving keys to your account isn't set up on this app yet.")
     elif ss.get("_llm_err") and _key:
         st.error(ss._llm_err)
     else:
@@ -405,7 +462,7 @@ def onboarding():
     chosen = [(f"ob-rate-{a}", AREA[a]["name"]) for a in core] + [(f"ob-rate-c-{c['name']}", c["name"]) for c in drafts]
     n1, n2 = st.columns([1, 1.4])
     if "ob-name" not in ss:
-        ss["ob-name"] = (st.user.get("name") or "") if signed_in() else ""
+        ss["ob-name"] = auth.user()["name"] if signed_in() else ""
     name = n1.text_input("Your name", max_chars=40, key="ob-name")
     inten = n2.radio("Intensity", list(INTENSITY), index=1, horizontal=True, key="ob-inten",
                      format_func=lambda k: f"{INTENSITY[k]['label']} · {INTENSITY[k]['minutes']} min")
@@ -1340,5 +1397,7 @@ with tab_setup:
     st.dataframe(pd.DataFrame([{"Area": A[a]["name"], "Agent": A[a]["agent"], "Assessed by": A[a]["method"],
                                 "Type": "Yours" if A[a].get("custom") else "Core",
                                 "Training": a in L["selected"]} for a in all_keys(L)]), hide_index=True, width="stretch")
-    st.caption("Your API key stays in this browser session: it is sent only to the AI provider you chose, with each "
-               "request, and is never saved or logged by this app. The code is public, so you can check.")
+    st.caption("Your API key is sent only to the AI provider you chose, with each request, and is never logged. "
+               "It stays in this browser session unless you sign in and click Save key to my account; then it is "
+               "encrypted with a key tied to your account before it is stored, and it is never sent back to the "
+               "browser. You can delete it any time. The code is public, so you can check.")

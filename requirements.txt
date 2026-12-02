@@ -3,6 +3,7 @@ anthropic>=0.40
 openai>=1.60
 plotly>=5.20
 pandas>=2.0
+cryptography>=42
 sqlalchemy>=2.0
 psycopg2-binary>=2.9
 pytest>=8.0

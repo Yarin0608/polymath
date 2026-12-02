@@ -347,3 +347,33 @@ def test_council_maps_own_area_names():
 def test_word_count_handles_chinese_and_japanese():
     assert agents.word_count("Cash pays the bills.") == 4
     assert agents.word_count("現金流 matters") == 4
+
+
+# ---------- saved API keys
+
+def test_vault_ties_a_saved_key_to_its_account(monkeypatch):
+    from polymath import vault
+    monkeypatch.setenv(vault.ENV, "short")
+    assert not vault.enabled()
+    monkeypatch.setenv(vault.ENV, "s" * 48)
+    rec = {"provider": "anthropic", "key": "sk-ant-api03-secret-value-1234", "model": None, "base_url": None}
+    token = vault.seal("Yarin@Example.com", rec)
+    assert "secret-value" not in token and "sk-ant" not in token
+    assert vault.open_("yarin@example.com", token) == rec
+    assert vault.open_("someone@else.com", token) is None
+    monkeypatch.setenv(vault.ENV, "t" * 48)  # the owner changed the secret
+    assert vault.open_("yarin@example.com", token) is None
+    assert vault.hint(rec["key"]) == "sk-ant-…1234" and vault.hint("abc") == "…"
+
+
+def test_store_keeps_keys_apart_from_progress(monkeypatch, tmp_path):
+    from polymath import store
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("POLYMATH_DB_PATH", str(tmp_path / "p.db"))
+    store.save(S.demo_learner(), "y@x.com")
+    store.save_key("y@x.com", "sealed-AAA-1")
+    store.save_key("y@x.com", "sealed-AAA-2")
+    assert store.load_key("y@x.com") == "sealed-AAA-2" and store.load_key("z@x.com") is None
+    assert "sealed-AAA" not in json.dumps(store.load("y@x.com"))
+    store.delete_key("y@x.com")
+    assert store.load_key("y@x.com") is None and store.load("y@x.com") is not None

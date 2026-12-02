@@ -6,6 +6,7 @@ import json
 import pytest
 from streamlit.testing.v1 import AppTest
 
+import polymath.auth
 import polymath.llm
 from polymath import state as S
 from polymath.content import SAMPLE_PLANS
@@ -301,3 +302,61 @@ def test_setup_adds_own_area_live(monkeypatch):
     [b for b in at.button if b.label == "Convene the council"][0].click()
     run(at)
     assert "x-japanese" in at.session_state["learner"]["council"]["memos"]
+
+
+AUTH_SECRETS = {"redirect_uri": "http://localhost:8501/oauth2callback", "cookie_secret": "x",
+                "google": {"client_id": "x", "client_secret": "x",
+                           "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration"}}
+
+
+def signed_in_app(monkeypatch, db, email="yarin@example.com"):
+    """A visit by a signed-in Google user, with a local database and an encryption secret set."""
+    no_keys(monkeypatch)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("POLYMATH_DB_PATH", str(db))
+    monkeypatch.setenv("POLYMATH_ENCRYPTION_KEY", "k" * 48)
+    monkeypatch.setattr(polymath.auth, "user", lambda: {"email": email, "name": "Yarin"})
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
+    at = new_app()
+    at.secrets["auth"] = AUTH_SECRETS
+    return at
+
+
+def test_signed_in_user_saves_key_and_it_is_used_on_the_next_visit(monkeypatch, tmp_path):
+    from polymath import store
+    db = tmp_path / "p.db"
+    at = run(signed_in_app(monkeypatch, db))
+    assert not any(b.label == "Save key to my account" for b in at.button)  # nothing pasted yet
+    [t for t in at.text_input if t.key == "api_key"][0].set_value("sk-ant-api03-test-key-9876")
+    run(at)
+    button(at, "Save key to my account").click()
+    run(at)
+    token = store.load_key("yarin@example.com")
+    assert token and "test-key" not in token
+    assert at.session_state["api_key"] == ""  # the key no longer sits in the page
+    assert any("Saved to your account" in m.value and "sk-ant-…9876" in m.value for m in at.markdown)
+
+    # Next visit: no key pasted, the saved one is used
+    at2 = run(signed_in_app(monkeypatch, db))
+    assert any("Live agents on" in s.value for s in at2.success)
+    assert at2.session_state["_saved_key"]["key"] == "sk-ant-api03-test-key-9876"
+
+    # Another account can't use it
+    at3 = run(signed_in_app(monkeypatch, db, email="someone@else.com"))
+    assert not any("Live agents on" in s.value for s in at3.success)
+
+    monkeypatch.setattr(polymath.auth, "user", lambda: {"email": "yarin@example.com", "name": "Yarin"})
+    button(at2, "Delete saved key").click()
+    run(at2)
+    assert store.load_key("yarin@example.com") is None
+    assert not any("Live agents on" in s.value for s in at2.success)
+
+
+def test_save_key_hidden_without_encryption_secret(monkeypatch, tmp_path):
+    at = signed_in_app(monkeypatch, tmp_path / "p.db")
+    monkeypatch.delenv("POLYMATH_ENCRYPTION_KEY")
+    run(at)
+    [t for t in at.text_input if t.key == "api_key"][0].set_value("sk-ant-api03-test-key-9876")
+    run(at)
+    assert not any(b.label == "Save key to my account" for b in at.button)
+    assert any("isn't set up" in c.value for c in at.caption)

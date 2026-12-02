@@ -18,7 +18,7 @@ CPSC 1710 (Yale, Fall 2026) final project.
 | **Agent council** | Each specialist writes a two-sentence memo. The orchestrator writes bridging notes and cross-area challenges, and issues **one curriculum adjustment per agent**. That agent's next plan must apply it, and the app shows the plan before and after. |
 | **Compare with anyone** | Pick one of 35 built-in role models, or type a public figure's name: the research agent uses Claude's web search to rate them 0–100 on each area, with one line of evidence per area and its sources. You see both profiles on one radar chart, the shape match, the gap per area, and a button that asks the right agent to work on your biggest gap. |
 | **Role-model types** | 16 types in four families, from your two strongest core areas, plus historical role models ranked by how closely their profile shape matches yours. The type needs at least three core areas; areas you add appear on your charts but don't change it. |
-| **Google sign-in (optional)** | With a Google OAuth client and a database configured, people sign in with Google and their progress is saved to their account. See [docs/LOGIN_SETUP.md](docs/LOGIN_SETUP.md). |
+| **Google sign-in (optional)** | With a Google OAuth client and a database configured, people sign in with Google their progress is saved to their account, and they can save their API key to it, encrypted. See [docs/LOGIN_SETUP.md](docs/LOGIN_SETUP.md). |
 | **Demo mode** | Without an API key, the app runs on a demo learner with 30 simulated days, sample tasks and offline grading estimates. |
 
 ## Role-model types
@@ -78,7 +78,8 @@ Paste a key in the sidebar; the provider is detected from the key, or pick it fr
 
 - All provider-specific code is in `polymath/llm.py`; the rest of the app is provider-neutral.
 - The prompts were tuned on Claude. Weaker models more often return answers the app can't read; the app then falls back to sample content or offline estimates instead of failing.
-- A pasted key is kept only in that browser session. It is sent to the provider with each request and is never written to disk or logs. Calls, including web searches, are billed to the key's account.
+- A pasted key is kept only in that browser session and sent to the provider with each request; it is never logged. Calls, including web searches, are billed to the key's account.
+- With Google sign-in set up, a person can save their key to their account so they don't paste it each visit. It is encrypted with a key tied to their account before it is stored, and never sent back to the browser. See [docs/LOGIN_SETUP.md](docs/LOGIN_SETUP.md).
 - Without a key the app works in demo mode.
 - The research agent only rates well-known public figures, from documented public work. It declines private individuals and minors and uses nothing about health, family or private life.
 - With Google sign-in, the app receives only the person's name and email address.
@@ -94,6 +95,8 @@ polymath/agents.py      specialist prompts and validators, grading, coach chat, 
 polymath/role_models.py 16 types, 4 families, 35 role models, type, shape-match and comparison logic
 polymath/llm.py         provider layer: Anthropic, OpenRouter, OpenAI, any OpenAI-compatible API; web-search research
 polymath/store.py       optional storage: hosted Postgres (DATABASE_URL) or local SQLite
+polymath/vault.py       encryption for API keys saved to an account
+polymath/auth.py        the signed-in Google user
 docs/LOGIN_SETUP.md     Google sign-in and database setup
 polymath/content.py     sample plans, puzzles and council report for demo mode
 tests/                  offline unit tests and headless app tests
