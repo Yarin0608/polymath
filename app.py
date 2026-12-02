@@ -229,6 +229,7 @@ if "learner" not in ss:
 if signed_in() and store.enabled() and ss.get("_loaded_for") != account_id():
     ss._loaded_for = account_id()
     ss._saved_key = None
+    ss._db_error = store.ping()
     if vault.enabled():
         try:
             token = store.load_key(account_id())
@@ -274,6 +275,12 @@ with st.sidebar:
             st.write(f"Signed in as {esc(auth.user()['name'] or account_id())}  \n{esc(account_id())}")
             if not store.enabled():
                 st.caption("No database is set up, so progress isn't kept between visits. Download it below.")
+            elif ss.get("_db_error"):
+                st.warning("Can't reach the database, so progress isn't being saved right now.", icon="⚠️")
+                st.caption(f"Reason: {ss._db_error}")
+                if st.button("Try the database again", width="stretch"):
+                    ss._loaded_for = None
+                    st.rerun()
             elif L.get("demo"):
                 st.caption("You're viewing the demo. Start a new learner to save your own progress to your account.")
             if st.button("Sign out", width="stretch"):
@@ -843,6 +850,9 @@ def onboarding():
     if o["step"] in ("level", "intensity", "key", "ready") and len(ob_chosen()) < MIN_AREAS:
         o["step"] = "areas"
     ob_css()
+    if signed_in() and ss.get("_db_error"):
+        st.warning(f"Signed in, but the database can't be reached, so progress won't be saved yet. ({ss._db_error})",
+                   icon="⚠️")
     OB_SCREENS[o["step"]]()
 
 

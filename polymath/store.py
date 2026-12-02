@@ -11,8 +11,12 @@ API keys that signed-in users choose to save live in a separate table, api_keys,
 """
 
 import json
+import logging
 import os
+import re
 from datetime import datetime, timezone
+
+log = logging.getLogger("polymath.store")
 
 _engine = None
 _engine_url = None
@@ -131,3 +135,29 @@ def delete_account(account: str):
     with eng.begin() as c:
         c.execute(text("DELETE FROM api_keys WHERE id=:id"), {"id": account})
         c.execute(text("DELETE FROM learner_state WHERE id=:id"), {"id": account})
+
+
+def describe_error(e: Exception) -> str:
+    """A short, password-free reason a database call failed, for logs and the sidebar."""
+    msg = " ".join(str(getattr(e, "orig", None) or e).split())
+    msg = re.sub(r"://[^@\s]+@", "://***@", msg)       # never show credentials in a URL
+    msg = re.sub(r"password=\S+", "password=***", msg)
+    return f"{type(getattr(e, 'orig', None) or e).__name__}: {msg[:220]}"
+
+
+def ping():
+    """None if the database answers, otherwise a short reason. Also creates the tables on first use."""
+    from sqlalchemy import text
+    try:
+        eng = _eng()
+        if eng is None:
+            return "No database is configured."
+        with eng.begin() as c:
+            c.execute(text("SELECT 1"))
+        return None
+    except Exception as e:  # noqa: BLE001 - reported to the owner, not raised
+        global _engine, _engine_url
+        _engine = _engine_url = None  # try again from scratch next time
+        reason = describe_error(e)
+        log.warning("Database unreachable: %s", reason)
+        return reason

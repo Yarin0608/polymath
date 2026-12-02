@@ -377,3 +377,11 @@ def test_store_keeps_keys_apart_from_progress(monkeypatch, tmp_path):
     assert "sealed-AAA" not in json.dumps(store.load("y@x.com"))
     store.delete_key("y@x.com")
     assert store.load_key("y@x.com") is None and store.load("y@x.com") is not None
+
+
+def test_database_errors_never_show_the_password(monkeypatch):
+    from polymath import store
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:s3cret-pass@127.0.0.1:1/db")
+    reason = store.ping()
+    assert reason and "s3cret-pass" not in reason
+    monkeypatch.delenv("DATABASE_URL")
