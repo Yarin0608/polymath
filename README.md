@@ -1,6 +1,6 @@
 # Polymath
 
-A multi-agent AI coach for growing across several areas at once. Everyone trains the same six broad areas (Communication, Technology, Fitness, People, Reasoning, Creativity); on your first visit you pick the topics you care about inside each one, and one specialist agent per area sets a daily reading (a short note, a longer explanation with an example, and two or three links to read further, each checked to make sure the page exists) and an exercise, grades your work and moves your score. Once a week the agents meet in a council: they write memos, reply to each other, and an orchestrator connects the areas and changes next week's training. Your profile is summarised as one of 16 **role-model types**, and you can compare yourself with anyone: pick a built-in role model, or name a public figure and the research agent searches the web and rates them on the same areas.
+A multi-agent AI coach for growing across several areas at once. Everyone trains the same five broad areas (Communication, Technology, People, Reasoning, Creativity); on your first visit you pick the topics you care about inside each one, and one specialist agent per area sets a daily reading (a short note, a longer explanation with an example, and two or three links to read further, each checked to make sure the page exists) and an exercise, grades your work and moves your score. Once a week the agents meet in a council: they write memos, reply to each other, and an orchestrator connects the areas and changes next week's training. Your profile is summarised as one of 16 **role-model types**, and you can compare yourself with anyone: pick a built-in role model, or name a public figure and the research agent searches the web and rates them on the same areas.
 
 CPSC 1710 (Yale, Fall 2026) final project.
 
@@ -10,15 +10,16 @@ CPSC 1710 (Yale, Fall 2026) final project.
 |---|---|
 | **App-style first run** | One question per screen: sign in with Google (or try the demo), then for each area tap topic bubbles, rate yourself, pick an intensity, connect an AI key, and start. Returning signed-in users go straight to today's training. |
 | **Topics with weights** | Each area offers 12 topics (Python, Negotiation, Public speaking, Running, Investing…) and learners can add their own, such as Japanese under Communication. Tapping a bubble cycles its weight from one to five dots and then off; each agent picks the next topic so that, over time, topics come up in proportion to their weights. Edit topics any time in Setup. |
-| **Six areas, one agent each** | Communication (Rhetoric coach), Technology (Technology tutor), Fitness (Fitness coach), People (People mentor), Reasoning (Reasoning tutor), Creativity (Creativity coach). |
+| **Five areas, one agent each** | Communication (Rhetoric coach), Technology (Technology tutor), People (People mentor), Reasoning (Reasoning tutor), Creativity (Creativity coach). |
 | **Areas added in an earlier version** | Learners who added whole areas before topics existed keep them; they still get a coach and a score, and can delete them in Setup. |
-| **Measurement that fits each area** | Adaptive quizzes (technology, reasoning), rubric-graded writing (communication), timed idea rounds in the Alternative Uses format (creativity), situational-judgment scenarios (people), self-logged workouts or timed practice (fitness). |
+| **Measurement that fits each area** | Adaptive quizzes (technology, reasoning), rubric-graded writing (communication), timed idea rounds in the Alternative Uses format (creativity), situational-judgment scenarios (people). |
 | **Elo-style scores** | Tasks are pitched relative to your level. `new = old + 6 × (performance − expected)`, where `expected = 1 / (1 + 10^(offset/25))` and the offset is set by your intensity (−5, +5 or +12 points). |
 | **Two mini games** | A timed 2-minute idea round, and a daily matching puzzle. |
 | **Interactive coaching** | Every exercise returns feedback at once, and you can ask that area's coach follow-up questions. |
 | **Agent council** | Each specialist writes a two-sentence memo, then reads the other memos and replies to the one or two that matter most for its area. The orchestrator reads memos and replies, writes bridging notes and cross-area challenges, and issues **one curriculum adjustment per agent**. That agent's next plan must apply it, and the app shows the plan before and after. |
-| **Compare with anyone** | Tap one of ten famous people whose ratings are stored with the app (no API call), pick one of 35 built-in role models, or type a public figure's name: the research agent uses Claude's web search to rate them 0–100 on five areas, with one line of evidence per area and its sources. Fitness is left out because public figures rarely have documented fitness records. Each area is scored against the best people in history in that area, and the agent must rank the areas first and keep at least 25 points between the strongest and weakest, so profiles show a clear shape instead of "90 in everything". Pin anyone to keep them at the top. You see both profiles on one radar chart, the shape match, the gap per area, and a button that asks the right agent to work on your biggest gap. |
-| **Role-model types** | 16 types in four families, from your two strongest core areas, plus historical role models ranked by how closely their profile shape matches yours. The type needs at least three core areas; areas you add appear on your charts but don't change it. |
+| **Compare with anyone** | Tap one of ten famous people whose ratings are stored with the app (no API call), pick one of 24 built-in role models, or type a public figure's name: the research agent uses Claude's web search to rate them 0–100 on five areas, with one line of evidence per area and its sources. Each area is scored against the best people in history in that area, and the agent must rank the areas first and keep at least 25 points between the strongest and weakest, so profiles show a clear shape instead of "90 in everything". Pin anyone to keep them at the top. You see both profiles on one radar chart, the shape match, the gap per area, and a button that asks the right agent to work on your biggest gap. |
+| **Day and night mode** | Switch between day and night colours in the sidebar or on the welcome screen. With no choice made, the app follows the device's light or dark setting. Switching reloads the page and keeps your progress, signed in or not. |
+| **Role-model types** | 11 types in four families (one per pair of areas, plus the Polymath), from your two strongest core areas, plus historical role models ranked by how closely their profile shape matches yours. The type needs at least three core areas; areas you add appear on your charts but don't change it. |
 | **Google sign-in (optional)** | With a Google OAuth client and a database configured, people sign in with Google their progress is saved to their account, and they can save their API key to it, encrypted. See [docs/LOGIN_SETUP.md](docs/LOGIN_SETUP.md). |
 | **Demo mode** | Without an API key, the app runs on a demo learner with 30 simulated days, sample tasks and offline grading estimates. |
 
@@ -26,10 +27,10 @@ CPSC 1710 (Yale, Fall 2026) final project.
 
 Inspired by the format of personality-type sites, the types here are our own and describe skill profiles, not personality.
 
-- **Type** = your two strongest selected core areas (15 pairs), or **The Polymath** if all your selected core scores sit within 12 points of each other. Areas you add yourself don't change the type, because the types and role models are built on the six core areas.
+- **Type** = your two strongest selected core areas (10 pairs), or **The Polymath** if all your selected core scores sit within 12 points of each other. Areas you add yourself don't change the type, because the types and role models are built on the six core areas.
 - **Code** = the two areas, plus your 7-day trajectory: `COM·FIN-R` means Communication and Finance lead, and you are Rising (R), Steady (S) or slipping (D).
 - **Families**: Builders (software-led), Stewards (finance-led), Voices (communication or leadership with a people or creative strength), Pathfinders (physical drive or breadth).
-- **Role models**: 35 historical figures with hand-set profiles. A test checks that every role model's profile produces the type it is listed under.
+- **Role models**: 24 historical figures with hand-set profiles. A test checks that every role model's profile produces the type it is listed under.
 - **Shape match**: Pearson correlation between your scores and a role model's profile on the five compared areas, shown as 0–100%. It compares shape, not level.
 
 Role-model profiles are archetypes set by hand for this app, not measurements of real people.
@@ -89,11 +90,11 @@ Paste a key in the sidebar; the provider is detected from the key, or pick it fr
 
 ```
 app.py                  Streamlit interface: Today, Compare, Progress, Your type, Council, Setup
-polymath/areas.py       the six core areas, areas a learner adds, exercise formats, intensity settings
+polymath/areas.py       the five core areas, areas a learner adds, exercise formats, intensity settings
 polymath/scoring.py     Elo-style update, Pearson correlation, profile scaling
 polymath/state.py       learner state, adding and removing areas, demo learner (seed 1710), day close-out
 polymath/agents.py      specialist prompts and validators, grading, coach chat, puzzle, research, council
-polymath/role_models.py 16 types, 4 families, 35 role models, type, shape-match and comparison logic
+polymath/role_models.py 11 types, 4 families, 24 role models, type, shape-match and comparison logic
 polymath/llm.py         provider layer: Anthropic, OpenRouter, OpenAI, any OpenAI-compatible API; web-search research
 polymath/store.py       optional storage: hosted Postgres (DATABASE_URL) or local SQLite
 polymath/vault.py       encryption for API keys saved to an account

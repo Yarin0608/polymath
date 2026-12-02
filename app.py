@@ -63,8 +63,33 @@ def load_dotenv(path=".env"):
 load_dotenv()
 st.set_page_config(page_title="Polymath", page_icon="⬢", layout="wide")
 
-ACCENT = "#2B3A67"
-MUTED = "#5A6170"
+def _theme_type():
+    try:
+        return st.context.theme.type or "light"
+    except Exception:
+        return "light"
+
+
+DARK = _theme_type() == "dark"
+# Colours for the app's own HTML, charts and diagrams; Streamlit's widgets follow .streamlit/config.toml.
+PALETTE = {
+    False: {"accent": "#2B3A67", "muted": "#5A6170", "text": "#171C26", "card": "#FFFFFF", "soft": "#F6F7F3",
+            "line": "#D8DCD3", "grid": "#E3E6DE", "dash": "#9AA1AE", "you_fill": "rgba(43,58,103,0.16)",
+            "start": "#8A909C"},
+    True: {"accent": "#9DB0EE", "muted": "#A3AAB7", "text": "#E5E7EB", "card": "#1B1F27", "soft": "#191D24",
+           "line": "#333A46", "grid": "#2C323D", "dash": "#5E6675", "you_fill": "rgba(157,176,238,0.20)",
+           "start": "#7D8494"},
+}[DARK]
+ACCENT = PALETTE["accent"]
+MUTED = PALETTE["muted"]
+TEXT = PALETTE["text"]
+
+st.markdown(
+    f"<style>:root {{--pm-accent:{ACCENT}; --pm-muted:{MUTED}; --pm-text:{TEXT}; --pm-card:{PALETTE['card']}; "
+    f"--pm-soft:{PALETTE['soft']}; --pm-line:{PALETTE['line']}; --pm-grid:{PALETTE['grid']}; "
+    f"--pm-dash:{PALETTE['dash']};}}</style>",
+    unsafe_allow_html=True,
+)
 
 st.markdown(
     """
@@ -75,31 +100,83 @@ st.markdown(
 .pm-area {font-weight:700; font-size:19px; line-height:1.25;}
 .pm-score {text-align:right; font: 500 26px/1 ui-monospace, Menlo, monospace;}
 .pm-chip {display:inline-block; font: 500 11.5px ui-monospace, Menlo, monospace; padding:1px 7px; border-radius:5px;
-          border:1px solid #D8DCD3; background:#F6F7F3; color:#5A6170; white-space:nowrap;}
+          border:1px solid var(--pm-line); background:var(--pm-soft); color:var(--pm-muted); white-space:nowrap;}
 .pm-up {color:#1D8556;} .pm-down {color:#B8382E;}
-.pm-label {font: 500 11px ui-monospace, Menlo, monospace; letter-spacing:.07em; text-transform:uppercase; color:#5A6170; margin: 6px 0 2px;}
-.pm-take {border-left:3px solid var(--c); padding-left:9px; color:#5A6170; font-size:14px; margin:6px 0 8px;}
-.pm-type {border-radius:14px; padding:18px 20px; background:#fff; border:1px solid #D8DCD3; border-top:6px solid var(--c);}
+.pm-label {font: 500 11px ui-monospace, Menlo, monospace; letter-spacing:.07em; text-transform:uppercase; color:var(--pm-muted); margin: 6px 0 2px;}
+.pm-take {border-left:3px solid var(--c); padding-left:9px; color:var(--pm-muted); font-size:14px; margin:6px 0 8px;}
+.pm-type {border-radius:14px; padding:18px 20px; background:var(--pm-card); border:1px solid var(--pm-line); border-top:6px solid var(--c);}
 .pm-type h2 {margin:0; padding:0; font-size:30px;}
 .pm-code {font: 600 15px ui-monospace, Menlo, monospace; color: var(--c); letter-spacing:.04em;}
-.pm-mini {border:1px solid #D8DCD3; border-radius:10px; padding:10px 12px; background:#fff; height:100%;}
+.pm-mini {border:1px solid var(--pm-line); border-radius:10px; padding:10px 12px; background:var(--pm-card); height:100%;}
 .pm-mini.me {border:2px solid var(--c); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 18%, transparent);}
 .pm-mini b {font-size:15px;}
 .pm-mini .pm-code {font-size:12px;}
-.pm-mini p {font-size:13px; color:#5A6170; margin:4px 0 0;}
+.pm-mini p {font-size:13px; color:var(--pm-muted); margin:4px 0 0;}
 .pm-fam {border-left:5px solid var(--c); padding:2px 0 2px 10px; margin:14px 0 8px;}
-.pm-fam b {font-size:17px;} .pm-fam span {color:#5A6170; font-size:13.5px;}
+.pm-fam b {font-size:17px;} .pm-fam span {color:var(--pm-muted); font-size:13.5px;}
 .pm-hero {text-align:center; margin: 6vh 0 26px;}
-.pm-hero .pm-logo {font-size: 54px; line-height: 1; color: #2B3A67;}
+.pm-hero .pm-logo {font-size: 54px; line-height: 1; color: var(--pm-accent);}
 .pm-hero h1 {font-size: 40px; margin: 10px 0 6px; padding: 0;}
-.pm-hero p {color: #5A6170; font-size: 17px; max-width: 34ch; margin: 0 auto;}
-.pm-memo {border-left:3px solid var(--c); background:#F6F7F3; border-radius:0 8px 8px 0; padding:7px 11px; margin:6px 0; font-size:14px;}
+.pm-hero p {color: var(--pm-muted); font-size: 17px; max-width: 34ch; margin: 0 auto;}
+.pm-memo {border-left:3px solid var(--c); background:var(--pm-soft); border-radius:0 8px 8px 0; padding:7px 11px; margin:6px 0; font-size:14px;}
 </style>
 """,
     unsafe_allow_html=True,
 )
 
 ss = st.session_state
+
+# ---------------------------------------------------------------- day and night mode
+# Streamlit keeps the chosen theme in the browser and applies it on load, so switching reloads the page.
+# The session (learner, pasted key, onboarding answers) is parked on the server for a few minutes under a
+# random token and picked up again after the reload, so nothing is lost, signed in or not.
+THEME_KEYS = ("learner", "onboarding", "ob", "ob_from", "api_key", "provider_choice", "model_name", "base_url",
+              "timers", "flash")
+
+
+@st.cache_resource
+def _theme_stash():
+    return {}
+
+
+def _restore_after_theme_switch():
+    token = st.query_params.get("restore")
+    if not token:
+        return
+    del st.query_params["restore"]
+    box = _theme_stash()
+    now = time.time()
+    for k in [k for k, v in box.items() if now - v[0] > 600]:
+        box.pop(k, None)
+    item = box.pop(token, None)
+    if item:
+        for k, v in item[1].items():
+            ss.setdefault(k, v)
+
+
+def switch_theme(mode):
+    """mode: "Light" or "Dark"."""
+    token = os.urandom(12).hex()
+    _theme_stash()[token] = (time.time(), {k: ss[k] for k in THEME_KEYS if k in ss})
+    st.html(
+        "<script>try { localStorage.setItem('stActiveTheme-' + window.location.pathname + '-v2', "
+        f"JSON.stringify('{mode}')); }} catch (e) {{}}\n"
+        f"const u = new URL(window.location.href); u.searchParams.set('restore', '{token}');\n"
+        "window.location.replace(u.toString());</script>",
+        unsafe_allow_javascript=True)
+    st.stop()
+
+
+def appearance_toggle(place="sidebar"):
+    cur = "Night" if DARK else "Day"
+    pick = st.segmented_control("Appearance", ["Day", "Night"], default=cur, key=f"appearance-{place}-{cur}",
+                                   help="Day or night colours for the whole app. Switching reloads the page; "
+                                        "your progress stays.")
+    if pick and pick != cur:
+        switch_theme("Dark" if pick == "Night" else "Light")
+
+
+_restore_after_theme_switch()
 
 
 def privacy_page():
@@ -292,6 +369,7 @@ LIVE = llm is not None
 with st.sidebar:
     st.markdown("### ⬢ Polymath")
     st.caption("A multi-agent coach for growth across several areas.")
+    appearance_toggle()
 
     if AUTH:
         st.markdown("**Account**")
@@ -519,7 +597,7 @@ def add_area_form(form_key, taken_extra=(), with_rating=False):
 LEVELS = [("Just starting", 15), ("A little experience", 30), ("Comfortable", 50), ("Strong", 70), ("Expert", 88)]
 LEVEL_NAME = {v: label for label, v in LEVELS}
 OWN_TOPIC_EXAMPLES = {"comm": "Japanese, Mandarin, podcasting", "soft": "Rust, iOS apps, Excel VBA",
-                      "phys": "rock climbing, tennis, boxing", "lead": "parenting, volunteering, mentoring",
+                      "lead": "parenting, volunteering, mentoring",
                       "fin": "chess, real estate, accounting", "crea": "pottery, video editing, cooking"}
 N_AREAS = len(AREAS)
 OB_UNITS = 2 * N_AREAS + 3  # topics per area, level per area, intensity, key, ready
@@ -536,8 +614,8 @@ BUBBLE_BASE_CSS = """
 [class*="st-key-bub-"] button:hover {filter: brightness(1.07); color: #fff;}
 [class*="st-key-bub-"] button:focus:not(:active) {color: #fff;}
 @media (max-width: 640px) {[class*="st-key-bub-"] {zoom: .78;}}
-[class*="st-key-bub-"][class*="-add"] button {background: transparent !important; color: #2B3A67 !important;
-    border: 2px dashed #9AA1AE !important; opacity: 1 !important; box-shadow: none !important;}
+[class*="st-key-bub-"][class*="-add"] button {background: transparent !important; color: var(--pm-accent) !important;
+    border: 2px dashed var(--pm-dash) !important; opacity: 1 !important; box-shadow: none !important;}
 """
 
 
@@ -600,12 +678,12 @@ def ob_css():
 [data-testid="collapsedControl"] {display:none !important;}
 .block-container {max-width: 780px; padding-top: 2.6rem;}
 .pm-q {font-size: 30px; font-weight: 750; line-height: 1.2; margin: 14px 0 6px;}
-.pm-sub {color: #5A6170; font-size: 16px; margin: 0 0 18px;}
-.pm-steps {height: 5px; border-radius: 3px; background: #E3E6DE; overflow: hidden; margin-top: 4px;}
-.pm-steps div {height: 100%; background: #2B3A67; border-radius: 3px; transition: width .35s;}
+.pm-sub {color: var(--pm-muted); font-size: 16px; margin: 0 0 18px;}
+.pm-steps {height: 5px; border-radius: 3px; background: var(--pm-grid); overflow: hidden; margin-top: 4px;}
+.pm-steps div {height: 100%; background: var(--pm-accent); border-radius: 3px; transition: width .35s;}
 [class*="st-key-opt-"] button {width: 100%; min-height: 62px; justify-content: flex-start; text-align: left;
-    padding: 12px 18px; border-radius: 14px; border: 1.5px solid #D8DCD3; background: #fff;}
-[class*="st-key-opt-"] button:hover {border-color: #2B3A67;}
+    padding: 12px 18px; border-radius: 14px; border: 1.5px solid var(--pm-line); background: var(--pm-card);}
+[class*="st-key-opt-"] button:hover {border-color: var(--pm-accent);}
 [class*="st-key-opt-"] button div {justify-content: flex-start; text-align: left;}
 [class*="st-key-opt-"] button p {font-size: 16px; line-height: 1.35; text-align: left;}
 [class*="st-key-bubbles-"] {padding: 6px 0 14px; min-height: 260px;}
@@ -672,6 +750,8 @@ def ob_start():
             start_demo()
         st.caption("The demo is a learner with 30 days of example progress. No setup or key needed.")
     st.caption("[Privacy](?page=privacy)")
+    with st.container(horizontal=True, horizontal_alignment="center"):
+        appearance_toggle("welcome")
     if ss.get("ob_from") == "button" and not L.get("demo"):
         if st.button(f"Back to {L['name']}", key="ob-return", type="tertiary", width="stretch"):
             ss.onboarding = False
@@ -713,7 +793,7 @@ def ob_topics():
     ob_header(back=back, progress=ob_progress("topics"))
     ob_kicker(a, o["ti"])
     who = (auth.user()["name"] if signed_in() else o["name"]).split()
-    hello = f"Hi {who[0]}. Polymath trains six areas, one coach each. " if o["ti"] == 0 and who else ""
+    hello = f"Hi {who[0]}. Polymath trains five areas, one coach each. " if o["ti"] == 0 and who else ""
     ob_question(f"What do you want to work on in {d['name']}?",
                 hello + "Tap a topic to add it. Tap again to make it come up more often, up to five dots; "
                 "one more tap removes it.")
@@ -1071,27 +1151,6 @@ def exercise(a, plan, dn, fkey):
                     delta = S.apply_activity(L, a, perf, f"Scenario: chose an option rated {perf} (best {best})", 25)
                     finish(a, delta, {"pick": pick, "detail": f"Rated {perf}/100 · {sign(delta)}"})
 
-    elif kind == "phys":
-        t = plan["targets"]
-        st.markdown("<div class='pm-label'>Today's session · self-reported</div>", unsafe_allow_html=True)
-        if res:
-            v = res["vals"]
-            st.write(f"Logged {v['pu']} push-ups, {v['pl']} s plank, {v['sq']} squats.")
-            return
-        with st.form(f"phys-{fkey}"):
-            c = st.columns(3)
-            pu = c[0].number_input(f"Push-ups (target {t['pushups']})", 0, 300, 0, key=f"pu-{fkey}")
-            pl = c[1].number_input(f"Plank, s (target {t['plank']})", 0, 900, 0, key=f"pl-{fkey}")
-            sq = c[2].number_input(f"Squats (target {t['squats']})", 0, 300, 0, key=f"sq-{fkey}")
-            st.caption("Scored against fixed references: 40 push-ups, 120 s plank and 50 squats each count as 100.")
-            if st.form_submit_button("Log session", type="primary"):
-                if pu + pl + sq == 0:
-                    st.warning("Enter at least one number.")
-                else:
-                    perf = agents.phys_performance(pu, pl, sq)
-                    delta = S.apply_activity(L, a, perf, f"Logged {pu} push-ups, {pl} s plank, {sq} squats", 25)
-                    finish(a, delta, {"vals": {"pu": pu, "pl": pl, "sq": sq}, "detail": f"{round(perf)}/100 · {sign(delta)}"})
-
     elif kind == "practice":
         dr = plan["drill"]
         st.markdown("<div class='pm-label'>Practice · self-logged</div>", unsafe_allow_html=True)
@@ -1350,10 +1409,10 @@ def radar(areas, series, height=430):
                                       fillcolor=s_.get("fillcolor"), mode="lines+markers" if s_.get("dots") else "lines",
                                       marker=dict(size=7, color=s_["color"]),
                                       hovertemplate="%{theta}: %{r:.1f}<extra>" + s_["name"] + "</extra>"))
-    fig.update_layout(polar=dict(domain=dict(x=[0.14, 0.86], y=[0.04, 0.96]),
-                                 radialaxis=dict(range=[0, 100], tickvals=[25, 50, 75, 100], gridcolor="#D8DCD3",
+    fig.update_layout(polar=dict(domain=dict(x=[0.14, 0.86], y=[0.04, 0.96]), bgcolor=PALETTE["card"],
+                                 radialaxis=dict(range=[0, 100], tickvals=[25, 50, 75, 100], gridcolor=PALETTE["line"],
                                                  tickfont=dict(size=10, color=MUTED)),
-                                 angularaxis=dict(gridcolor="#D8DCD3", tickfont=dict(size=13), rotation=90, direction="clockwise")),
+                                 angularaxis=dict(gridcolor=PALETTE["line"], linecolor=PALETTE["line"], tickfont=dict(size=13, color=TEXT), rotation=90, direction="clockwise")),
                       showlegend=True, legend=dict(orientation="h", y=-0.12), margin=dict(l=20, r=20, t=30, b=20),
                       height=height, paper_bgcolor="rgba(0,0,0,0)")
     return fig
@@ -1369,9 +1428,9 @@ def trend(areas):
         fig.add_trace(go.Scatter(x=days, y=vals, name=f"{A[a]['short']} {vals[-1]:.1f}", mode="lines",
                                  line=dict(color=A[a]["color"], width=2.2)))
         fig.add_trace(go.Scatter(x=[days[-1]], y=[vals[-1]], mode="markers", showlegend=False, hoverinfo="skip",
-                                 marker=dict(size=8, color=A[a]["color"], line=dict(color="white", width=2))))
+                                 marker=dict(size=8, color=A[a]["color"], line=dict(color=PALETTE["card"], width=2))))
     fig.update_layout(height=330, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
-                      xaxis=dict(title="Day", gridcolor="#ECEEE9"), yaxis=dict(title="Score", gridcolor="#ECEEE9"),
+                      xaxis=dict(title="Day", gridcolor=PALETTE["grid"]), yaxis=dict(title="Score", gridcolor=PALETTE["grid"]),
                       legend=dict(orientation="v", x=1.01, y=1), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
     return fig
 
@@ -1388,10 +1447,10 @@ def topic_drilldown(a):
                                marker_color=d["color"], text=[f"{r['score']:.1f}" for r in practised],
                                textposition="outside", cliponaxis=False,
                                hovertemplate="%{y}: %{x:.1f}<extra></extra>"))
-        fig.add_vline(x=S.score(L, a), line_dash="dot", line_color="#5A6170",
+        fig.add_vline(x=S.score(L, a), line_dash="dot", line_color=MUTED,
                       annotation_text=f"{d['name']} {S.score(L, a):.1f}", annotation_position="top")
         fig.update_layout(height=70 + 46 * len(practised), margin=dict(l=10, r=40, t=34, b=10),
-                          xaxis=dict(range=[0, 100], gridcolor="#E3E6DE"), yaxis=dict(autorange="reversed"),
+                          xaxis=dict(range=[0, 100], gridcolor=PALETTE["grid"]), yaxis=dict(autorange="reversed"),
                           paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", showlegend=False,
                           font=dict(family="Source Sans Pro, sans-serif", size=13))
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
@@ -1406,16 +1465,16 @@ def topic_drilldown(a):
 
 
 with tab_progress:
-    areas = CORE_SEL  # the radar and charts show the six foundation areas; topics are inside each one
+    areas = CORE_SEL  # the radar and charts show the five foundation areas; topics are inside each one
     st.caption(f"Day {L['history'][0]['day']} to Day {S.day(L)} across the {len(areas)} foundation areas. "
                "Scores run from 0 (novice) to 100 (expert).")
-    series = [{"name": "Start", "v": L["history"][0]["s"], "color": "#8A909C", "dash": "dash", "w": 1.5}]
+    series = [{"name": "Start", "v": L["history"][0]["s"], "color": PALETTE["start"], "dash": "dash", "w": 1.5}]
     if HAS_TYPE:
         best = figure_matches(S.today(L)["s"], areas)[0]
         series.append({"name": f"{best['name']}'s shape at your level", "v": scaled_profile(best["v"], S.today(L)["s"], areas),
-                       "color": "#171C26", "dash": "dot", "w": 1.6})
+                       "color": TEXT, "dash": "dot", "w": 1.6})
     series.append({"name": f"Today (Day {S.day(L)})", "v": S.today(L)["s"], "color": ACCENT, "fill": "toself",
-                   "fillcolor": "rgba(43,58,103,0.16)", "w": 2.4, "dots": True})
+                   "fillcolor": PALETTE["you_fill"], "w": 2.4, "dots": True})
     c1, c2 = st.columns([1.1, 1], gap="large")
     with c1:
         st.markdown("#### Shape of your skills")
@@ -1444,7 +1503,7 @@ with tab_progress:
                  column_config={c: st.column_config.NumberColumn(format="%.1f") for c in ["Start", "7 days ago", "Today"]} |
                                {"Change": st.column_config.NumberColumn(format="%+.1f")})
     if L["custom_areas"]:
-        st.caption("Areas you added in an earlier version aren't on these charts. Move them into one of the six areas "
+        st.caption("Areas you added in an earlier version aren't on these charts. Move them into one of the five areas "
                    "as a topic in Setup.")
 
 
@@ -1538,8 +1597,7 @@ def research_new(name):
 
 with tab_compare:
     st.caption("Pick anyone to compare your skill profile with: ten famous people researched ahead of time, "
-               f"{len(FIGURES)} built-in role models, or anyone you add. Comparisons use five areas. Fitness is left "
-               "out, because public figures rarely have documented fitness records.")
+               f"{len(FIGURES)} built-in role models, or anyone you add.")
     idx = people_index()
     you = S.today(L)["s"]
     L["compare_with"] = resolve_person_id(L.get("compare_with"), idx)
@@ -1607,7 +1665,7 @@ with tab_compare:
                 {"name": P["name"], "v": {a: P["v"][a] for a in cmp_["areas"]}, "color": "#B26A12", "w": 2.2,
                  "dash": "dot" if builtin else None},
                 {"name": f"You (Day {S.day(L)})", "v": you, "color": ACCENT, "fill": "toself",
-                 "fillcolor": "rgba(43,58,103,0.16)", "w": 2.4, "dots": True},
+                 "fillcolor": PALETTE["you_fill"], "w": 2.4, "dots": True},
             ], height=440), width="stretch")
         with c2:
             fam_c = FAMILIES[ptype["family"]]["color"] if ptype else MUTED
@@ -1707,7 +1765,7 @@ def type_tab():
     with tc2:
         st.plotly_chart(radar(CORE_SEL or AREAS, [
             {"name": f"Your skills (Day {S.day(L)})", "v": S.today(L)["s"], "color": c, "fill": "toself",
-             "fillcolor": "rgba(43,58,103,0.12)", "w": 2.4, "dots": True}], height=330), width="stretch")
+             "fillcolor": PALETTE["you_fill"], "w": 2.4, "dots": True}], height=330), width="stretch")
     st.write("")
     k1, k2, k3, k4 = st.columns(4)
     with k1:
@@ -1759,16 +1817,16 @@ with tab_type:
     else:
         nc1, nc2 = st.columns([1.2, 1], gap="large")
         with nc1:
-            st.markdown("<div class='pm-type' style='--c:#8A909C'><div class='pm-label'>Your role-model type</div>"
+            st.markdown(f"<div class='pm-type' style='--c:{PALETTE['start']}'><div class='pm-label'>Your role-model type</div>"
                         "<h2>Not yet</h2></div>", unsafe_allow_html=True)
             st.write("")
-            st.write(f"Your type is worked out from the six core areas ({', '.join(AREA[a]['short'] for a in AREAS)}), "
-                     f"because the 16 types and the role models are built on them. You train {len(CORE_SEL)} of them; "
+            st.write(f"Your type is worked out from the five core areas ({', '.join(AREA[a]['short'] for a in AREAS)}), "
+                     f"because the {len(TYPES)} types and the role models are built on them. You train {len(CORE_SEL)} of them; "
                      f"add {MIN_CORE - len(CORE_SEL)} more in **Setup** to get your type and role-model matches.")
         with nc2:
             st.plotly_chart(radar(CORE_SEL or AREAS, [
                 {"name": f"Your skills (Day {S.day(L)})", "v": S.today(L)["s"], "color": ACCENT, "fill": "toself",
-                 "fillcolor": "rgba(43,58,103,0.12)", "w": 2.4, "dots": True}], height=330), width="stretch")
+                 "fillcolor": PALETTE["you_fill"], "w": 2.4, "dots": True}], height=330), width="stretch")
     with st.expander("How the type is worked out"):
         st.markdown(
             f"- Your **type** comes from your two strongest core areas among the ones you train; order doesn't matter. "
@@ -1779,7 +1837,7 @@ with tab_type:
             "your core areas, shown as 0–100%. It compares shape, not level, so a beginner can match Socrates.\n"
             "- Role-model profiles are archetypes set by hand for this app, not measurements of real people.")
 
-    st.markdown("#### All 16 types")
+    st.markdown(f"#### All {len(TYPES)} types")
     for fid, F in FAMILIES.items():
         st.markdown(f"<div class='pm-fam' style='--c:{F['color']}'><b>{esc(F['name'])}</b> — {esc(F['motto'])}<br>"
                     f"<span>{esc(F['desc'])}</span></div>", unsafe_allow_html=True)
@@ -1843,16 +1901,16 @@ with tab_council:
     node = {a: f"n{i}" for i, a in enumerate(L["selected"])}  # area keys can contain characters DOT doesn't allow
     k = len(node)
     dot = ('digraph { layout=neato; splines=curved; outputorder=edgesfirst; size="7,4.2"; '
-           'node [shape=box style="rounded,filled" fontname=Helvetica fontsize=12 color="#D8DCD3" fillcolor=white '
-           'margin="0.15,0.06"]; edge [arrowsize=0.6 fontname=Helvetica fontsize=10];\n')
-    dot += f'orch [label="Orchestrator" fillcolor="{ACCENT}" fontcolor=white color="{ACCENT}" pos="0,0!"];\n'
+           f'bgcolor="transparent"; node [shape=box style="rounded,filled" fontname=Helvetica fontsize=12 color="{PALETTE["line"]}" '
+           f'fillcolor="{PALETTE["card"]}" margin="0.15,0.06"]; edge [arrowsize=0.6 fontname=Helvetica fontsize=10];\n')
+    dot += f'orch [label="Orchestrator" fillcolor="{ACCENT}" fontcolor="{"#13161C" if DARK else "white"}" color="{ACCENT}" pos="0,0!"];\n'
     for i, (a, n) in enumerate(node.items()):
         ang = math.pi / 2 - 2 * math.pi * i / max(k, 1)
         x, y = 3.3 * math.cos(ang), 1.9 * math.sin(ang)
         label = A[a]["agent"].replace('"', "")
         dot += (f'{n} [label="{label}" fontcolor="{A[a]["color"]}" color="{A[a]["color"]}" penwidth=1.6 '
                 f'pos="{x:.2f},{y:.2f}!"];\n')
-        dot += f'{n} -> orch [dir=both color="#C9CDC4" arrowtail=normal];\n'
+        dot += f'{n} -> orch [dir=both color="{PALETTE["dash"]}" arrowtail=normal];\n'
     for r in cur_rep.get("replies", []):
         if r.get("from") in node and r.get("to") in node:
             c = A[r["from"]]["color"]
@@ -1932,13 +1990,13 @@ def setup_topics(a):
 
 def setup_areas():
     st.markdown("#### Topics in each area")
-    st.caption("Every learner trains the same six areas. Tap a topic to add it; tap again to make it come up more often "
+    st.caption("Every learner trains the same five areas. Tap a topic to add it; tap again to make it come up more often "
                "(up to five dots); one more tap removes it. New tasks from each agent follow your mix.")
     missing = [a for a in AREAS if a not in L["selected"]]
     if missing:
-        st.info("Polymath now trains all six areas. You're not training "
+        st.info("Polymath now trains all five areas. You're not training "
                 + ", ".join(AREA[a]["name"] for a in missing) + " yet.", icon="ℹ️")
-        if st.button("Train all six areas"):
+        if st.button("Train all five areas"):
             L["selected"] = ordered(L, L["selected"] + missing)
             persist()
             st.rerun()
@@ -1958,7 +2016,7 @@ def setup_areas():
     custom = L["custom_areas"]
     if custom:  # areas added in an earlier version of the app
         st.markdown("#### Areas you added earlier")
-        st.caption("Polymath now uses topics inside the six areas instead. Move each one into an area as a topic "
+        st.caption("Polymath now uses topics inside the five areas instead. Move each one into an area as a topic "
                    "(its score comes along), or delete it.")
         for k, info in list(custom.items()):
             with st.container(border=True):

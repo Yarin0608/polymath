@@ -32,15 +32,6 @@ SAMPLE_PLANS = {
              "answer": 1, "why": "git stash saves work in progress; git stash pop brings it back."},
         ],
     },
-    "phys": {
-        "reading": {"title": "Progressive overload",
-                    "summary": "Strength improves when training load rises gradually: more reps, more weight or more "
-                               "time under tension, week over week. Jumps that are too large raise injury risk.",
-                    "body": "Muscles and tendons adapt to the load they are given. If the load never changes, progress stalls; if it jumps too fast, tissues can't keep up and injury risk rises.\n\nPick one variable at a time: one more rep, a little more weight, a slower lowering phase or a few more seconds in a plank. Keep the others the same so you know what changed.\n\nTrack each session. When you can complete every set with good form twice in a row, add the next small step.",
-                    "links": [{"title": "Wikipedia: Progressive overload", "source": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Progressive_overload"}],
-                    "takeaway": "Add one rep or five seconds per session, not ten."},
-        "targets": {"pushups": 30, "plank": 90, "squats": 45},
-    },
     "lead": {
         "reading": {"title": "Disagree and commit",
                     "summary": "Teams move faster when people argue openly before a decision and back it fully "
@@ -145,13 +136,11 @@ SAMPLE_PUZZLES = {
 }
 
 DEMO_LOG = [
-    {"day": 26, "domain": "phys", "text": "Logged 25 push-ups, 70 s plank, 40 squats"},
     {"day": 27, "domain": "soft", "text": "Quiz on data structures: 1/3, missed both hash-table questions"},
     {"day": 27, "domain": "lead", "text": "Scenario: chose the fast, unilateral option (rated 45)"},
     {"day": 27, "domain": "crea", "text": "Idea round (a brick): 8 ideas, 3 categories, originality 0.35"},
     {"day": 28, "domain": "comm", "text": "Explanation of working capital: 131 words against an 80-word limit; rubric 13/20"},
     {"day": 28, "domain": "fin", "text": "Quiz on valuation multiples: 3/3"},
-    {"day": 29, "domain": "phys", "text": "Logged 28 push-ups, 90 s plank, 42 squats"},
     {"day": 30, "domain": "comm", "text": "Explanation of IRR: 118 words against an 80-word limit; rubric 14/20; main point came last"},
     {"day": 30, "domain": "soft", "text": "Quiz on git and HTTP: 2/3, missed hash map complexity"},
     {"day": 30, "domain": "lead", "text": "Scenario: chose the best option (rated 90); justification was one sentence"},

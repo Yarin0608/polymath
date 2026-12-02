@@ -110,7 +110,7 @@ def test_demo_mode_renders_all_tabs(monkeypatch):
     at = run(new_app())
     assert len(at.tabs) == 6
     md = " ".join(m.value for m in at.markdown)
-    assert "The Merchant" in md and "All 16 types" in md
+    assert "The Merchant" in md and "All 11 types" in md
 
 
 def test_demo_quiz_and_close_day(monkeypatch):
@@ -168,8 +168,7 @@ def test_compare_tab_research_and_gap_button(monkeypatch):
     run(at)
     L = at.session_state["learner"]
     assert L["people"][0]["name"] == "Lisa Su" and L["compare_with"] == "p-lisa-su"
-    assert L["people"][0]["v"]["phys"] is None and L["people"][0]["sources"]
-    assert "Fitness" not in at.session_state["learner"]["people"][0]["evidence"].values()
+    assert "phys" not in L["people"][0]["v"] and L["people"][0]["sources"]
     md = " ".join(m.value for m in at.markdown)
     assert "Lisa Su" in md and "Source A" in md
     gap_btn = [b for b in at.button if b.label.startswith("Ask the ")][0]
@@ -334,7 +333,7 @@ def test_topic_bubbles_one_area_per_screen_with_weights_and_own_topic(monkeypatc
     while o()["step"] == "level":
         asked.append(next(m.value for m in at.markdown if "How would you rate" in m.value))
         click(at, "opt-lvl-3")
-    assert len(asked) == 6 and "Communication" in asked[0] and "Creativity" in asked[5]
+    assert len(asked) == 5 and "Communication" in asked[0] and "Creativity" in asked[4]
     click(at, "opt-int-light")
     assert o()["step"] == "key"
     click(at, "ob-skip")
@@ -360,7 +359,7 @@ def test_back_buttons_keep_answers(monkeypatch):
     click(at, "ob-back")
     assert at.session_state["ob"]["li"] == 0 and at.button(key="opt-lvl-4").label.startswith("✓")
     click(at, "ob-back")
-    assert at.session_state["ob"]["step"] == "topics" and at.session_state["ob"]["ti"] == 5
+    assert at.session_state["ob"]["step"] == "topics" and at.session_state["ob"]["ti"] == 4
 
 
 def test_key_screen_connects_for_this_session(monkeypatch):
@@ -387,19 +386,18 @@ def test_live_tasks_follow_the_chosen_topics(monkeypatch):
     at.text_input(key="ob-own-topic").set_value("Japanese")
     click(at, "ob-next")
     click(at, "ob-next")
-    phys = AREAS.index("phys")
     while at.session_state["ob"]["step"] == "topics":
         a = AREAS[at.session_state["ob"]["ti"]]
-        click(at, f"bub-ob-{a}-{TOPICS['phys'].index('Running') if a == 'phys' else 0}")
+        click(at, f"bub-ob-{a}-{TOPICS['lead'].index('Negotiation') if a == 'lead' else 0}")
         click(at, "ob-next")
     finish_setup(at)  # live, so there is no key screen
     L = at.session_state["learner"]
-    assert L["plans"]["comm"]["topic"] == "Japanese" and L["plans"]["phys"]["topic"] == "Running"
-    assert L["plans"]["phys"]["kind"] == "practice" and "drill" in L["plans"]["phys"]
+    assert L["plans"]["comm"]["topic"] == "Japanese" and L["plans"]["lead"]["topic"] in ("Negotiation", "Giving feedback")
+    assert L["plans"]["lead"]["kind"] == "lead" and "phys" not in L["plans"]
     assert any("Today's topic: Japanese" in p for p in fake.calls)
     assert L["topic_counts"]["comm"] == {"Japanese": 1}
     md = " ".join(m.value for m in at.markdown)
-    assert "Topic · Japanese" in md and "Topic · Running" in md
+    assert "Topic · Japanese" in md and f"Topic · {L['plans']['lead']['topic']}" in md
 
 
 def test_login_screen_when_google_is_set_up(monkeypatch):
@@ -562,9 +560,10 @@ def test_radar_shows_six_areas_and_topics_have_their_own_scores(monkeypatch):
     at.session_state["learner"] = learner
     run(at)
     figs = [json.loads(c.proto.spec) for c in at.get("plotly_chart")]
-    radar_fig = next(f for f in figs if "Fitness" in f["data"][-1].get("theta", []))  # Progress radar
-    assert set(radar_fig["data"][-1]["theta"][:6]) == {"Communication", "Technology", "Fitness", "People", "Reasoning",
+    radar_fig = next(f for f in figs if f["data"][-1].get("name", "").startswith("Today"))  # Progress radar
+    assert set(radar_fig["data"][-1]["theta"][:5]) == {"Communication", "Technology", "People", "Reasoning",
                                                      "Creativity"} and "Japanese" not in radar_fig["data"][-1]["theta"]
+    assert "Fitness" not in json.dumps(figs)
     assert any("Inside each area" in m.value for m in at.markdown)
     # Move the old area into Communication as a topic; its score comes along
     at.selectbox(key="move-to-x-japanese").set_value("comm")
@@ -622,3 +621,21 @@ def test_new_plans_come_with_articles_for_the_learners_level(monkeypatch):
     for a in L["selected"]:
         r = L["plans"][a]["reading"]
         assert r["searched"] and r["links"][0]["url"] == "https://example.com/found"
+
+
+def test_day_night_switch_keeps_the_session(monkeypatch):
+    no_keys(monkeypatch)
+    at = run(new_app())
+    toggle = [w for w in at.get("button_group") if w.label == "Appearance"][0]
+    assert toggle.value == ["Day"] or toggle.value == "Day"
+    at.session_state["learner"]["name"] = "Kept"
+    toggle.set_value("Night").run()
+    html_ = [h.proto.body for h in at.get("html")]
+    assert any("stActiveTheme-" in h and "'Dark'" in h and "restore" in h for h in html_)
+    token = next(h.split("searchParams.set('restore', '")[1].split("'")[0] for h in html_ if "restore" in h)
+    # After the reload, a new session picks the parked state back up.
+    at2 = new_app()
+    at2.query_params["restore"] = token
+    run(at2)
+    assert at2.session_state["learner"]["name"] == "Kept"
+    assert "restore" not in at2.query_params

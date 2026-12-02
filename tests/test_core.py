@@ -35,17 +35,17 @@ def test_pearson():
 
 # ---------- role-model types
 
-def test_sixteen_types_four_families():
-    assert len(TYPES) == 16
+def test_eleven_types_four_families():
+    assert len(TYPES) == 11
     fams = {}
     for t in TYPES:
         fams[t["family"]] = fams.get(t["family"], 0) + 1
-    assert sorted(fams.values()) == [4, 4, 4, 4]
+    assert sorted(fams.values()) == [1, 3, 3, 4]
 
 
 def test_every_pair_of_areas_has_exactly_one_type():
     pairs = [frozenset(t["pair"]) for t in TYPES if t["pair"]]
-    assert len(pairs) == 15 == len(set(pairs))
+    assert len(pairs) == 10 == len(set(pairs))
 
 
 def test_every_role_model_produces_its_own_type():
@@ -63,9 +63,9 @@ def test_polymath_when_scores_are_close():
 
 
 def test_type_uses_only_selected_areas():
-    scores = {"comm": 61, "soft": 47, "phys": 90, "lead": 49, "fin": 70, "crea": 57}
-    assert type_id_for(scores, AREAS) == "quartermaster"            # fin + phys
-    assert type_id_for(scores, ["comm", "soft", "lead", "fin", "crea"]) == "merchant"  # fin + comm
+    scores = {"comm": 61, "soft": 47, "lead": 49, "fin": 70, "crea": 57}
+    assert type_id_for(scores, AREAS) == "merchant"                    # fin + comm
+    assert type_id_for(scores, ["soft", "lead", "fin", "crea"]) == "venturer"  # fin + crea
 
 
 def test_codes():
@@ -176,7 +176,7 @@ def test_normalize_person_handles_nulls_and_errors():
                      "Leadership": {"score": 90, "evidence": "c"}, "Financial knowledge": {"score": "70", "evidence": "d"},
                      "Creativity": {"score": 120, "evidence": "e"}}, "confidence": "high"}
     p = agents.normalize_person(j, [{"url": "u", "title": "t"}], 31)
-    assert p["v"]["soft"] is None and p["v"]["phys"] is None and p["v"]["crea"] == 100 and p["v"]["fin"] == 70
+    assert p["v"]["soft"] is None and "phys" not in p["v"] and p["v"]["crea"] == 100 and p["v"]["fin"] == 70
     assert person_type(p)["id"] == "visionary"  # lead 90 + crea 100 among rated areas
     with pytest.raises(agents.PersonError):
         agents.normalize_person({"error": "This is a private individual."})
@@ -214,7 +214,7 @@ def test_flat_ratings_are_spread_out_without_changing_order():
                                      "Creativity": 85, "Fitness": 70}}
     p = agents.normalize_person(j)
     v = p["v"]
-    assert p["stretched"] and v["phys"] is None
+    assert p["stretched"] and "phys" not in v
     rated = [v[a] for a in ("comm", "soft", "lead", "fin", "crea")]
     assert max(rated) - min(rated) >= 25
     assert v["lead"] > v["soft"] > v["fin"] > v["crea"] > v["comm"]
@@ -231,18 +231,28 @@ def test_featured_people_have_distinct_shapes():
     assert len(F) == 10
     for p in F.values():
         vals = [p["v"][a] for a in COMPARE_AREAS]
-        assert p["v"]["phys"] is None and max(vals) - min(vals) >= 25 and len(set(vals)) == 5
+        assert "phys" not in p["v"] and max(vals) - min(vals) >= 25 and len(set(vals)) == 5
         assert person_type(p) and p["sources"] and all(p["evidence"][a] for a in COMPARE_AREAS)
     chang, musk = F["Morris Chang"]["v"], F["Elon Musk"]["v"]
     assert pearson([chang[a] for a in COMPARE_AREAS], [musk[a] for a in COMPARE_AREAS]) < 0.3
     assert person_type(F["Morris Chang"])["id"] != person_type(F["Elon Musk"])["id"]
 
 
-def test_compare_never_uses_fitness():
-    you = {"comm": 60, "soft": 40, "phys": 90, "lead": 50, "fin": 70, "crea": 55}
-    person = {"v": {"comm": 90, "soft": 50, "phys": 99, "lead": 80, "fin": 95, "crea": 70}}
-    c = compare(you, person, ["comm", "soft", "phys", "lead", "fin", "crea"])
-    assert "phys" not in c["areas"] and len(c["areas"]) == 5
+def test_fitness_is_gone_and_old_saves_drop_it():
+    from polymath.areas import AREA, TOPICS
+    assert "phys" not in AREAS and "phys" not in AREA and "phys" not in TOPICS
+    old = S.demo_learner()
+    old["selected"] = ["comm", "phys", "fin"]
+    old["rated"] = ["comm", "phys"]
+    old["plans"]["phys"] = {"reading": {}}
+    old["topics"]["phys"] = {"Running": 3}
+    for h in old["history"]:
+        h["s"]["phys"] = 40.0
+    old["log"].append({"day": 1, "domain": "phys", "text": "Logged a run"})
+    s = S.ensure_shape(json.loads(json.dumps(old)))
+    assert s["selected"] == ["comm", "fin"] and s["rated"] == ["comm"]
+    assert "phys" not in s["plans"] and "phys" not in s["topics"]
+    assert all("phys" not in h["s"] for h in s["history"]) and all(e["domain"] != "phys" for e in s["log"])
 
 
 
@@ -313,7 +323,7 @@ def test_new_learner_with_own_areas():
     s = _learner_with_own_areas()
     assert s["selected"] == ["comm", "lead", "fin", "x-japanese", "x-guitar"]
     assert s["rated"] == s["selected"]
-    assert s["history"][0]["s"]["x-japanese"] == 30 and s["history"][0]["s"]["phys"] == 50
+    assert s["history"][0]["s"]["x-japanese"] == 30 and s["history"][0]["s"]["soft"] == 50
     assert s["plans"]["x-japanese"]["pending"] and "drill" in s["plans"]["x-guitar"]
     assert s["custom_areas"]["x-guitar"]["color"] != s["custom_areas"]["x-japanese"]["color"]
 
@@ -339,10 +349,10 @@ def test_old_saved_files_count_every_area_as_rated():
 
 def test_starting_level_replaces_placeholder_history():
     s = _learner_with_own_areas()
-    assert "phys" not in s["rated"]
+    assert "soft" not in s["rated"]
     S.close_day(s)
-    S.set_start_level(s, "phys", 72)
-    assert all(h["s"]["phys"] == 72 for h in s["history"]) and "phys" in s["rated"]
+    S.set_start_level(s, "soft", 72)
+    assert all(h["s"]["soft"] == 72 for h in s["history"]) and "soft" in s["rated"]
 
 
 def test_own_area_names_map_before_core_stems():
@@ -464,10 +474,9 @@ def test_topic_rotation_follows_weights():
 
 def test_every_area_has_at_least_ten_topics_and_new_names():
     from polymath.areas import AREA, TOPICS, topic_kind
-    assert [AREA[a]["name"] for a in AREAS] == ["Communication", "Technology", "Fitness", "People", "Reasoning", "Creativity"]
+    assert [AREA[a]["name"] for a in AREAS] == ["Communication", "Technology", "People", "Reasoning", "Creativity"]
     assert all(len(TOPICS[a]) >= 10 and len(set(TOPICS[a])) == len(TOPICS[a]) for a in AREAS)
-    assert topic_kind("phys", "Running") == "practice" and topic_kind("phys", "Strength training") == "phys"
-    assert topic_kind("comm", "Japanese") == "comm"
+    assert topic_kind("comm", "Japanese") == "comm" and topic_kind("lead", "Negotiation") == "lead"
 
 
 def test_plans_record_their_topic_and_count_it():
@@ -486,7 +495,7 @@ def test_plans_record_their_topic_and_count_it():
 def test_old_area_names_still_map():
     from polymath.areas import area_key_for
     assert area_key_for("Financial knowledge") == "fin" and area_key_for("Software") == "soft"
-    assert area_key_for("Physical strength") == "phys" and area_key_for("Leadership") == "lead"
+    assert area_key_for("Physical strength") is None and area_key_for("Leadership") == "lead"
 
 
 def test_plans_keep_body_and_clean_links():

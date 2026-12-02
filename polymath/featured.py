@@ -2,7 +2,6 @@
 
 Ratings follow the same rules as the research agent (see agents.person_prompt): each area is scored against the
 best people in history in that area, not against other famous people, and each profile keeps a clear shape.
-Fitness is not rated, because public figures rarely have documented fitness records.
 """
 
 import re
@@ -111,9 +110,7 @@ def featured_people() -> list:
     out = []
     for name, years, wiki, known, scores, ev in _RAW:
         v = dict(zip(COMPARE_AREAS, scores))
-        v["phys"] = None
         evidence = dict(zip(COMPARE_AREAS, ev))
-        evidence["phys"] = ""
         out.append({"id": "f-" + slug(name), "name": name, "years": years, "known_for": known, "v": v,
                     "evidence": evidence, "confidence": "high", "sources": [_wiki(wiki)]
                     + ([{"title": "Berkshire Hathaway shareholder letters",

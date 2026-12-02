@@ -39,8 +39,6 @@ SCHEMAS = {
     "crea": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"prompt":{"object":"an everyday object with its article, e.g. a paper clip","task":"List as many unusual uses as you can."},"applied_adjustment":"..."}',
     "lead": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"scenario":{"situation":"2-3 sentences describing a workplace dilemma","options":[{"text":"...","score":90}],"debrief":"2 sentences on why the best option works"},"applied_adjustment":"..."}\n'
             'Exactly 4 options. "score" is 0-100 as an experienced manager would rate the option; exactly one option scores 85 or more. Shuffle the order.',
-    "phys": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"targets":{"pushups":30,"plank":90,"squats":45},"applied_adjustment":"..."}\n'
-            'Targets suit the level; plank is in seconds. No medical advice.',
     "practice": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"drill":{"task":"one specific drill in one or two sentences","minutes":20,"check":"one sentence: how the learner can tell the drill went well"},"applied_adjustment":"..."}\n'
                 '"minutes" is between 10 and 60 and suits the intensity. No medical advice.',
 }
@@ -285,17 +283,6 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
         if not all(o["text"] for o in options):
             return None
         plan["scenario"] = {"situation": situation, "options": options, "debrief": _s(sc.get("debrief"), 420) or ""}
-    elif kind == "phys":
-        t = j.get("targets") or {}
-
-        def num(v, default, lo, hi):
-            try:
-                v = int(round(float(v)))
-            except (TypeError, ValueError):
-                return default
-            return v if lo <= v <= hi else default
-        plan["targets"] = {"pushups": num(t.get("pushups"), 30, 1, 150), "plank": num(t.get("plank"), 90, 5, 600),
-                           "squats": num(t.get("squats"), 45, 1, 200)}
     elif kind == "practice":
         dr = j.get("drill") or {}
         task = _s(dr.get("task"), 300)
@@ -453,10 +440,6 @@ def aut_performance(r):
     return min(r["valid"] / 12, 1) * 40 + orig * 35 + min(r["categories"] / 6, 1) * 25, orig
 
 
-def phys_performance(pu, pl, sq):
-    return (min(pu / 40, 1) + min(pl / 120, 1) + min(sq / 50, 1)) / 3 * 100
-
-
 def practice_performance(minutes, target, quality):
     """Self-logged practice: half for doing the time, half for how well it went (1-5)."""
     return min(minutes / max(1, target), 1) * 50 + (max(1, min(5, quality)) - 1) / 4 * 50
@@ -523,9 +506,7 @@ MIN_SPREAD = 25   # points between a person's strongest and weakest rated area
 
 
 def person_prompt(name: str, can_search: bool = True, custom: dict | None = None) -> str:
-    """custom: the learner's own areas from an earlier version, rated alongside the core areas.
-
-    Fitness is not rated: public figures rarely have documented fitness records."""
+    """custom: the learner's own areas from an earlier version, rated alongside the core areas."""
     custom = custom or {}
     areas = "\n".join([f"- {v}" for v in PERSON_AREAS.values()] +
                       [f"- {c['name']}" + (f" ({c['focus']})" if c.get("focus") else "") for c in custom.values()])
@@ -647,7 +628,6 @@ def normalize_person(j, sources=None, day=None, custom=None):
     for a in list(AREA) + list(custom or {}):
         v.setdefault(a, None)
         evidence.setdefault(a, "")
-    v["phys"], evidence["phys"] = None, ""   # Fitness is not compared with public figures
     if sum(x is not None for x in v.values()) < 3:
         raise PersonError("There wasn't enough public evidence to rate at least three areas.")
     conf = (_s(j.get("confidence"), 10) or "medium").lower()
@@ -675,7 +655,7 @@ def normalize_person(j, sources=None, day=None, custom=None):
 
 
 def research_person(llm, name, day=None, custom=None):
-    """Rate a public figure on the six core areas and the learner's own, using web search where offered."""
+    """Rate a public figure on the five core areas and the learner's own, using web search where offered."""
     from .llm import parse_json
     can_search = getattr(llm, "can_search", False)
     text, sources = llm.research(person_prompt(name, can_search, custom))
@@ -737,7 +717,7 @@ def council_prompt(s, memos, type_info, replies=None):
     reply_lines = "\n".join(f"- {A[r['from']]['agent']} to {A[r['to']]['agent']}: {r['text']}" for r in replies or [])
     type_line = (f"Role-model type (from the two strongest core areas): {type_info['type']['name']} ({type_info['code']}), "
                  f"trajectory {type_info.get('trajectory', {}).get('label', 'unknown')}.\n" if type_info else
-                 "Role-model type: none yet (it needs three of the six core areas).\n")
+                 "Role-model type: none yet (it needs three of the five core areas).\n")
     return (
         "You are the orchestrator of Polymath's agent council. Your job is to connect what the specialist agents see "
         "and change next week's training.\n"

@@ -1,15 +1,15 @@
-"""The six core growth areas, their topics, areas a learner added earlier, agents and intensity."""
+"""The five core growth areas, their topics, areas a learner added earlier, agents and intensity."""
 
 import hashlib
 import re
 
-AREAS = ["comm", "soft", "phys", "lead", "fin", "crea"]
-# Areas used to compare with public figures. Fitness is left out: public figures rarely have documented fitness records.
-COMPARE_AREAS = [a for a in AREAS if a != "phys"]
+AREAS = ["comm", "soft", "lead", "fin", "crea"]
+# Fitness ("phys") was removed. Saved files may still hold it; state.ensure_shape drops it on load.
+REMOVED_AREAS = {"phys"}
+COMPARE_AREAS = list(AREAS)   # areas used to compare with public figures
 
-# Six fixed, broad areas. Internal keys stay the same as earlier versions so saved progress still loads.
-# kind decides the exercise type: quiz, writing (comm), idea round (crea), scenario (lead) or
-# self-logged workout (phys). A topic can switch an area to a self-logged practice (see TOPIC_KIND).
+# Five fixed, broad areas. Internal keys stay the same as earlier versions so saved progress still loads.
+# kind decides the exercise type: quiz, writing (comm), idea round (crea) or scenario (lead).
 AREA = {
     "comm": {"name": "Communication", "short": "Communication", "code": "COM",
              "agent": "Rhetoric coach", "method": "Rubric-graded writing", "kind": "comm", "color": "#B26A12",
@@ -17,9 +17,6 @@ AREA = {
     "soft": {"name": "Technology", "short": "Technology", "code": "TEC",
              "agent": "Technology tutor", "method": "Adaptive quiz", "kind": "quiz", "color": "#2A68B8",
              "about": "coding, data, AI and digital tools"},
-    "phys": {"name": "Fitness", "short": "Fitness", "code": "FIT",
-             "agent": "Fitness coach", "method": "Self-logged workouts", "kind": "phys", "color": "#BC3B33",
-             "about": "strength, endurance, mobility and recovery"},
     "lead": {"name": "People", "short": "People", "code": "PEO",
              "agent": "People mentor", "method": "Situational judgment test", "kind": "lead", "color": "#7444B8",
              "about": "leadership, teamwork, persuasion and relationships"},
@@ -40,8 +37,6 @@ TOPICS = {
     "soft": ["Python", "Data analysis", "SQL and databases", "AI and machine learning", "Web development",
              "Algorithms", "Git and developer tools", "Spreadsheets and automation", "Cybersecurity basics",
              "Cloud and DevOps", "System design", "Working with AI tools"],
-    "phys": ["Strength training", "Bodyweight training", "Core strength", "Running", "Cycling", "Swimming",
-             "HIIT", "Mobility and flexibility", "Yoga", "Posture", "Walking", "Sleep and recovery"],
     "lead": ["Leading a team", "Giving feedback", "Negotiation", "Conflict resolution", "Delegation", "Networking",
              "Running meetings", "Persuasion and influence", "Coaching others", "Hiring and interviewing",
              "Managing up", "Teamwork"],
@@ -53,24 +48,17 @@ TOPICS = {
              "Humour", "Innovation strategy"],
 }
 
-# Fitness topics that aren't about strength reps use a timed, self-logged practice instead of the
-# push-up/plank/squat log.
-STRENGTH_TOPICS = {"Strength training", "Bodyweight training", "Core strength"}
-
 MAX_WEIGHT = 5        # tap a topic bubble to cycle its weight 1..5, then off
 DEFAULT_WEIGHT = 3
 MAX_OWN_TOPICS = 6    # topics a learner can add to one area
 DEFAULT_TOPICS = {"comm": ["Clear writing", "Presentations"], "soft": ["Python", "Data analysis"],
-                  "phys": ["Strength training", "Running"], "lead": ["Giving feedback", "Negotiation"],
+                  "lead": ["Giving feedback", "Negotiation"],
                   "fin": ["Decision making", "Corporate finance"], "crea": ["Idea generation", "Product ideas"]}
 
 
 def topic_kind(a: str, topic: str | None) -> str:
-    """The exercise format for a topic: the area's own, except non-strength fitness topics."""
-    kind = AREA[a]["kind"] if a in AREA else None
-    if a == "phys" and topic and topic not in STRENGTH_TOPICS:
-        return "practice"
-    return kind
+    """The exercise format for a topic: the area's own."""
+    return AREA[a]["kind"] if a in AREA else None
 
 
 def next_weight(w: int) -> int:
@@ -148,7 +136,7 @@ def make_custom_area(name: str, focus: str, kind: str, index: int, day: int) -> 
 
 
 def area_map(s: dict) -> dict:
-    """Every area this learner can use: the six core areas plus the ones they added."""
+    """Every area this learner can use: the five core areas plus the ones they added."""
     return {**AREA, **(s.get("custom_areas") or {})}
 
 
@@ -185,7 +173,7 @@ def area_key_for(name: str, custom: dict | None = None):
     for key, info in custom.items():
         if re.search(r"(?<!\w)" + re.escape(info["name"].lower()) + r"(?!\w)", n):
             return key
-    stems = {"comm": ["communic"], "soft": ["technolog", "software"], "phys": ["fitness", "physical"],
+    stems = {"comm": ["communic"], "soft": ["technolog", "software"],
              "lead": ["people", "leader"], "fin": ["reasoning", "financ"], "crea": ["creativ"]}
     for key, words in stems.items():
         if any(w in n for w in words):

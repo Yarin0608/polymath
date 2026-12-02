@@ -1,9 +1,16 @@
-[theme]
-base = "light"
+# Day and night themes. Users switch in the sidebar ("Appearance") or in the app menu's Settings;
+# with no choice made, the app follows the device's light or dark setting.
+[theme.light]
 primaryColor = "#2B3A67"
 backgroundColor = "#F6F7F3"
 secondaryBackgroundColor = "#ECEEE9"
 textColor = "#171C26"
+
+[theme.dark]
+primaryColor = "#6C84D6"
+backgroundColor = "#13161C"
+secondaryBackgroundColor = "#1E232B"
+textColor = "#E5E7EB"
 
 [server]
 runOnSave = false

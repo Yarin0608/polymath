@@ -15,15 +15,15 @@ Shape:
 import copy
 import random
 
-from .areas import (AREAS, CUSTOM_COLORS, DEFAULT_TOPICS, DEFAULT_WEIGHT, INTENSITY, MAX_WEIGHT, TOPICS, all_keys,
+from .areas import (REMOVED_AREAS, AREAS, CUSTOM_COLORS, DEFAULT_TOPICS, DEFAULT_WEIGHT, INTENSITY, MAX_WEIGHT, TOPICS, all_keys,
                     clean_name, custom_key, make_custom_area, ordered, pick_topic)
 from .content import DEMO_LOG, SAMPLE_PLANS, custom_sample_plan
 from .scoring import clamp, round1, update
 
-VERSION = 3
+VERSION = 4   # 4: Fitness removed
 
-DEMO_START = {"comm": 48, "soft": 36, "phys": 45, "lead": 43, "fin": 57, "crea": 49}
-DEMO_END = {"comm": 61, "soft": 47, "phys": 52, "lead": 49, "fin": 70, "crea": 57}
+DEMO_START = {"comm": 48, "soft": 36, "lead": 43, "fin": 57, "crea": 49}
+DEMO_END = {"comm": 61, "soft": 47, "lead": 49, "fin": 70, "crea": 57}
 
 
 def _base(name, selected, intensity):
@@ -81,7 +81,7 @@ def topic_table(s, a):
 
 
 def move_custom_area_to_topic(s, key, area):
-    """Turn an area added in an earlier version into a topic of one of the six areas, keeping its score."""
+    """Turn an area added in an earlier version into a topic of one of the five areas, keeping its score."""
     info = s["custom_areas"].get(key)
     if not info or area not in AREAS:
         return None
@@ -268,8 +268,31 @@ def close_day(s):
     return did
 
 
+def drop_removed_areas(s):
+    """Remove areas the app no longer has (Fitness) from a saved learner."""
+    for a in REMOVED_AREAS:
+        for k in ("plans", "plan_history", "done", "adjustments", "chats", "topics", "own_topics",
+                  "topic_counts", "topic_scores"):
+            if isinstance(s.get(k), dict):
+                s[k].pop(a, None)
+        for k in ("selected", "rated"):
+            if isinstance(s.get(k), list):
+                s[k] = [x for x in s[k] if x != a]
+        for h in s.get("history") or []:
+            h.get("s", {}).pop(a, None)
+        s["log"] = [e for e in s.get("log") or [] if e.get("domain") != a]
+        if isinstance(s.get("council"), dict):
+            for k in ("memos", "adjustments"):
+                if isinstance(s["council"].get(k), dict):
+                    s["council"][k].pop(a, None)
+            if isinstance(s["council"].get("replies"), list):
+                s["council"]["replies"] = [r for r in s["council"]["replies"]
+                                           if a not in (r.get("from"), r.get("to"))]
+
+
 def ensure_shape(s):
     """Fill keys missing from older saved files and repair anything a hand-edited file could break."""
+    drop_removed_areas(s)
     if "rated" not in s:
         s["rated"] = list(AREAS) + list(s.get("custom_areas") or {})  # files before version 3 rated every area
     base = _base(s.get("name", "Learner"), s.get("selected", AREAS[:3]), s.get("intensity", "standard"))
