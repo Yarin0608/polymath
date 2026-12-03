@@ -779,3 +779,44 @@ def test_missed_quiz_questions_come_back_for_review(monkeypatch):
     ms = at.session_state["learner"]["mistakes"]
     assert all(m["stage"] == 1 and m["due"] == m["missed"] + 3 for m in ms)
     assert any("✅" in m.value for m in at.markdown)
+
+
+
+def test_small_fixes(monkeypatch):
+    no_keys(monkeypatch)
+    at = run(new_app())
+    L = at.session_state["learner"]
+    # XP today shows the goal in the label, so 180 over an 80 goal reads clearly
+    assert any(m.label.startswith("XP today · goal") for m in at.metric)
+    # Markdown links in a reading summary render as links
+    L["plans"]["comm"]["reading"]["summary"] = "See [the guide](https://example.com/guide) first."
+    L["plans"]["comm"]["prompt"]["hint"] = "Open with empathy for the reader."
+    L["adjustments"]["comm"] = {"text": "Close the gap with Oprah.", "day": 30, "applied": False}
+    run(at)
+    md = " ".join(m.value for m in at.markdown)
+    assert "<a href='https://example.com/guide'" in md and "[the guide]" not in md
+    assert [t for t in at.text_area if t.placeholder == "Open with empathy for the reader."]
+    assert "Close the gap with Oprah." in " ".join(c.value for c in at.caption)
+    # the council note shows on the day it is first seen, not every day after
+    [b for b in at.button if b.label.startswith("Close out Day")][0].click()
+    run(at)
+    assert "Close the gap with Oprah." not in " ".join(c.value for c in at.caption)
+    assert at.toast and not any(" 1 days" in t.value for t in at.toast)
+
+
+def test_charts_fit_small_screens(monkeypatch):
+    no_keys(monkeypatch)
+    at = run(new_app())
+    figs = [json.loads(c.proto.spec) for c in at.get("plotly_chart")]
+    line = next(f for f in figs if f["layout"].get("yaxis", {}).get("title", {}).get("text") == "Score")
+    assert line["layout"]["yaxis"]["range"] == [0, 105] and line["layout"]["legend"]["orientation"] == "h"
+    assert line["layout"]["legend"]["y"] < 0
+    radar_ = next(f for f in figs if "polar" in f["layout"])
+    assert radar_["layout"]["margin"]["l"] >= 40 and radar_["layout"]["polar"]["domain"]["x"][0] >= 0.15
+
+
+def test_config_hides_developer_chrome():
+    import tomllib
+    cfg = tomllib.load(open(__import__("pathlib").Path(__file__).parent.parent / ".streamlit" / "config.toml", "rb"))
+    assert cfg["client"]["toolbarMode"] == "minimal" and cfg["theme"]["font"] == "sans-serif"
+    assert cfg["theme"]["light"]["borderColor"] and cfg["theme"]["dark"]["borderColor"]

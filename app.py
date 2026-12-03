@@ -88,31 +88,34 @@ ACCENT = PALETTE["accent"]
 MUTED = PALETTE["muted"]
 TEXT = PALETTE["text"]
 
-st.markdown(
-    f"<style>:root {{--pm-accent:{ACCENT}; --pm-muted:{MUTED}; --pm-text:{TEXT}; --pm-card:{PALETTE['card']}; "
-    f"--pm-soft:{PALETTE['soft']}; --pm-line:{PALETTE['line']}; --pm-grid:{PALETTE['grid']}; "
-    f"--pm-dash:{PALETTE['dash']};}}</style>",
-    unsafe_allow_html=True,
-)
-
-st.markdown(
-    """
-<style>
-.block-container {padding-top: 3.4rem; max-width: 1240px;}
+# One stylesheet for the whole app. Fonts, radii and colours of Streamlit's own widgets come from the theme in
+# .streamlit/config.toml; these rules style the app's own HTML and hide Streamlit's toolbar and menu.
+APP_CSS = """
+:root {--pm-accent:%(accent)s; --pm-muted:%(muted)s; --pm-text:%(text)s; --pm-card:%(card)s; --pm-soft:%(soft)s;
+       --pm-line:%(line)s; --pm-grid:%(grid)s; --pm-dash:%(dash)s; --pm-radius: 12px;}
+/* Streamlit chrome: toolbar, menu, deploy button, footer and the coloured top line */
+[data-testid="stToolbarActions"], [data-testid="stMainMenu"], #MainMenu, [data-testid="stAppDeployButton"],
+[data-testid="stDecoration"], footer, [data-testid="stStatusWidget"] {display: none !important;}
+header[data-testid="stHeader"] {background: transparent;}
+.block-container {padding-top: 2.6rem; max-width: 1240px;}
+/* one font: numbers line up with tabular figures instead of a monospace face */
+.pm-agent, .pm-label, .pm-chip, .pm-code, .pm-score {font-family: inherit; font-variant-numeric: tabular-nums;}
 .pm-head {border-top: 4px solid var(--c); padding: 2px 0 6px; display:flex; justify-content:space-between; gap:12px;}
-.pm-agent {font: 600 11px/1.3 ui-monospace, Menlo, monospace; letter-spacing:.07em; text-transform:uppercase; color: var(--c);}
+.pm-agent {font-weight:650; font-size:11.5px; line-height:1.3; letter-spacing:.07em; text-transform:uppercase; color: var(--c);}
 .pm-area {font-weight:700; font-size:19px; line-height:1.25;}
-.pm-score {text-align:right; font: 500 26px/1 ui-monospace, Menlo, monospace;}
-.pm-chip {display:inline-block; font: 500 11.5px ui-monospace, Menlo, monospace; padding:1px 7px; border-radius:5px;
+.pm-score {text-align:right; font-weight:600; font-size:26px; line-height:1;}
+.pm-chip {display:inline-block; font-weight:500; font-size:12px; padding:1px 8px; border-radius:6px;
           border:1px solid var(--pm-line); background:var(--pm-soft); color:var(--pm-muted); white-space:nowrap;}
 .pm-up {color:#1D8556;} .pm-down {color:#B8382E;}
-.pm-label {font: 500 11px ui-monospace, Menlo, monospace; letter-spacing:.07em; text-transform:uppercase; color:var(--pm-muted); margin: 6px 0 2px;}
+.pm-label {font-weight:600; font-size:11.5px; letter-spacing:.07em; text-transform:uppercase; color:var(--pm-muted); margin: 6px 0 2px;}
 .pm-take {border-left:3px solid var(--c); padding-left:9px; color:var(--pm-muted); font-size:14px; margin:6px 0 8px;}
-.pm-type {border-radius:14px; padding:18px 20px; background:var(--pm-card); border:1px solid var(--pm-line); border-top:6px solid var(--c);}
+/* one card style: the same border, radius and background as st.container(border=True) */
+.pm-type, .pm-mini {background:var(--pm-card); border:1px solid var(--pm-line); border-radius:var(--pm-radius);}
+.pm-type {padding:18px 20px; border-top:6px solid var(--c);}
 .pm-type h2 {margin:0; padding:0; font-size:30px;}
-.pm-code {font: 600 15px ui-monospace, Menlo, monospace; color: var(--c); letter-spacing:.04em;}
-.pm-mini {border:1px solid var(--pm-line); border-radius:10px; padding:10px 12px; background:var(--pm-card); height:100%;}
-.pm-mini.me {border:2px solid var(--c); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 18%, transparent);}
+.pm-code {font-weight:650; font-size:15px; color: var(--c); letter-spacing:.04em;}
+.pm-mini {padding:10px 12px; height:100%%;}
+.pm-mini.me {border:2px solid var(--c); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 18%%, transparent);}
 .pm-mini b {font-size:15px;}
 .pm-mini .pm-code {font-size:12px;}
 .pm-mini p {font-size:13px; color:var(--pm-muted); margin:4px 0 0;}
@@ -126,21 +129,52 @@ st.markdown(
 /* Today: one row per step */
 [class*="st-key-step-"] button {justify-content:flex-start; text-align:left; min-height:48px; padding:8px 14px;}
 [class*="st-key-step-"] button div, [class*="st-key-step-"] button p {text-align:left; justify-content:flex-start;}
-/* actions sit above the stats on phones and in the Today tab on wider screens */
+/* first-run screens: no sidebar, a narrow column, big option cards and topic bubbles */
+.stApp:has(.st-key-pm-onboarding) [data-testid="stSidebar"],
+.stApp:has(.st-key-pm-onboarding) [data-testid="stSidebarCollapsedControl"],
+.stApp:has(.st-key-pm-onboarding) [data-testid="stExpandSidebarButton"] {display:none !important;}
+.stApp:has(.st-key-pm-onboarding) .block-container {max-width: 780px;}
+.pm-q {font-size: 30px; font-weight: 750; line-height: 1.2; margin: 14px 0 6px;}
+.pm-sub {color: var(--pm-muted); font-size: 16px; margin: 0 0 18px;}
+.pm-steps {height: 5px; border-radius: 3px; background: var(--pm-grid); overflow: hidden; margin-top: 4px;}
+.pm-steps div {height: 100%%; background: var(--pm-accent); border-radius: 3px; transition: width .35s;}
+[class*="st-key-opt-"] button {width: 100%%; min-height: 62px; justify-content: flex-start; text-align: left;
+    padding: 12px 18px; border-radius: 14px; border: 1.5px solid var(--pm-line); background: var(--pm-card);}
+[class*="st-key-opt-"] button:hover {border-color: var(--pm-accent);}
+[class*="st-key-opt-"] button div {justify-content: flex-start; text-align: left;}
+[class*="st-key-opt-"] button p {font-size: 16px; line-height: 1.35; text-align: left;}
+[class*="st-key-bubbles-"] {padding: 6px 0 14px; min-height: 260px;}
+@keyframes pm-float {0%%, 100%% {transform: translateY(0);} 50%% {transform: translateY(-6px);}}
+[class*="st-key-bub-"] {animation: pm-float 6s ease-in-out infinite;}
+[class*="st-key-bub-"] button {border-radius: 50%%; border: none; color: #fff; padding: 8px; font-weight: 650;
+    transition: width .25s ease, height .25s ease, opacity .25s ease, box-shadow .25s ease; white-space: normal;}
+[class*="st-key-bub-"] button div, [class*="st-key-bub-"] button p {white-space: normal; overflow: visible;
+    text-overflow: clip; max-width: 100%%;}
+[class*="st-key-bub-"] button p {font-size: 13.5px; line-height: 1.15; font-weight: 650; text-align: center;
+    word-break: normal; overflow-wrap: normal; hyphens: auto;}
+[class*="st-key-bub-"] button:hover {filter: brightness(1.07); color: #fff;}
+[class*="st-key-bub-"] button:focus:not(:active) {color: #fff;}
+[class*="st-key-bub-"][class*="-add"] button {background: transparent !important; color: var(--pm-accent) !important;
+    border: 2px dashed var(--pm-dash) !important; opacity: 1 !important; box-shadow: none !important;}
+/* header: actions above the stats on phones, in the Today tab on wider screens */
 .st-key-pm-act-mob {display:none;}
-.st-key-pm-stats {gap: 10px 22px; justify-content:flex-end;}
-.st-key-pm-stats {flex-wrap: nowrap;}
+.st-key-pm-stats {gap: 10px 22px; justify-content:flex-end; flex-wrap: nowrap;}
 .st-key-pm-stats > div {flex: 1 1 0 !important; min-width: 0; width: auto !important;}
 @media (max-width: 640px) {
+  .block-container {padding-top: 1.6rem;}
   .st-key-pm-act-mob {display:block;}
   .st-key-pm-act-desk {display:none;}
   .st-key-pm-stats {display:grid !important; grid-template-columns: 1fr 1fr; gap: 4px 14px;}
   .st-key-pm-stats [data-testid="stMetricValue"] {font-size: 1.5rem;}
+  [class*="st-key-bub-"] {zoom: .78;}
+  /* every tab, Setup included, stays reachable: the tab bar wraps onto a second line */
+  [data-testid="stTabs"] [role="tablist"] {flex-wrap: wrap; row-gap: 2px; overflow: visible;}
+  [data-testid="stTabs"] [role="tablist"] button {flex: 0 0 auto;}
+  .pm-hero h1 {font-size: 32px;}
+  .pm-q {font-size: 25px;}
 }
-</style>
-""",
-    unsafe_allow_html=True,
-)
+"""
+st.markdown("<style>" + APP_CSS % PALETTE + "</style>", unsafe_allow_html=True)
 
 ss = st.session_state
 
@@ -638,26 +672,9 @@ OWN_TOPIC_EXAMPLES = {"comm": "Japanese, Mandarin, podcasting", "soft": "Rust, i
                       "fin": "chess, real estate, accounting", "crea": "pottery, video editing, cooking"}
 N_AREAS = len(AREAS)
 
-BUBBLE_BASE_CSS = """
-@keyframes pm-float {0%, 100% {transform: translateY(0);} 50% {transform: translateY(-6px);}}
-[class*="st-key-bub-"] {animation: pm-float 6s ease-in-out infinite;}
-[class*="st-key-bub-"] button {border-radius: 50%; border: none; color: #fff; padding: 8px; font-weight: 650;
-    transition: width .25s ease, height .25s ease, opacity .25s ease, box-shadow .25s ease; white-space: normal;}
-[class*="st-key-bub-"] button div, [class*="st-key-bub-"] button p {white-space: normal; overflow: visible;
-    text-overflow: clip; max-width: 100%;}
-[class*="st-key-bub-"] button p {font-size: 13.5px; line-height: 1.15; font-weight: 650; text-align: center;
-    word-break: normal; overflow-wrap: normal; hyphens: auto;}
-[class*="st-key-bub-"] button:hover {filter: brightness(1.07); color: #fff;}
-[class*="st-key-bub-"] button:focus:not(:active) {color: #fff;}
-@media (max-width: 640px) {[class*="st-key-bub-"] {zoom: .78;}}
-[class*="st-key-bub-"][class*="-add"] button {background: transparent !important; color: var(--pm-accent) !important;
-    border: 2px dashed var(--pm-dash) !important; opacity: 1 !important; box-shadow: none !important;}
-"""
-
-
 def bubble_css(items):
     """items: [(widget key, colour, weight)]. A bubble grows with its weight; an unpicked one is small and faded."""
-    rules = [BUBBLE_BASE_CSS]
+    rules = []
     for i, (k, color, w) in enumerate(items):
         size = 106 + 11 * w
         rules.append(f".st-key-{k} {{animation-delay: -{(i * 1.3) % 6:.1f}s;}}")
@@ -706,25 +723,6 @@ def ob_go(step, **kw):
     o.update(kw)
     o["step"] = step
     st.rerun()
-
-
-def ob_css():
-    """App-like screens: no sidebar, a narrow centered column and big option cards."""
-    st.markdown("""<style>
-[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"],
-[data-testid="collapsedControl"] {display:none !important;}
-.block-container {max-width: 780px; padding-top: 2.6rem;}
-.pm-q {font-size: 30px; font-weight: 750; line-height: 1.2; margin: 14px 0 6px;}
-.pm-sub {color: var(--pm-muted); font-size: 16px; margin: 0 0 18px;}
-.pm-steps {height: 5px; border-radius: 3px; background: var(--pm-grid); overflow: hidden; margin-top: 4px;}
-.pm-steps div {height: 100%; background: var(--pm-accent); border-radius: 3px; transition: width .35s;}
-[class*="st-key-opt-"] button {width: 100%; min-height: 62px; justify-content: flex-start; text-align: left;
-    padding: 12px 18px; border-radius: 14px; border: 1.5px solid var(--pm-line); background: var(--pm-card);}
-[class*="st-key-opt-"] button:hover {border-color: var(--pm-accent);}
-[class*="st-key-opt-"] button div {justify-content: flex-start; text-align: left;}
-[class*="st-key-opt-"] button p {font-size: 16px; line-height: 1.35; text-align: left;}
-[class*="st-key-bubbles-"] {padding: 6px 0 14px; min-height: 260px;}
-</style>""", unsafe_allow_html=True)
 
 
 def ob_header(back=None, progress=None):
@@ -929,7 +927,7 @@ def ob_test_result():
     for a in AREAS:
         d, v = AREA[a], o["start"].get(a, S.START_SCORE)
         st.markdown(f"<div style='margin:10px 0 4px'><b>{esc(d['name'])}</b>"
-                    f"<span style='float:right;font-family:monospace'>{v}</span></div>"
+                    f"<span style='float:right;font-variant-numeric:tabular-nums'>{v}</span></div>"
                     f"<div class='pm-steps'><div style='width:{v}%;background:{d['color']}'></div></div>",
                     unsafe_allow_html=True)
     st.write("")
@@ -1036,11 +1034,11 @@ def onboarding():
         o["step"] = "topics"  # signed in with no saved progress: go straight to choosing topics
     if o["step"] not in OB_SCREENS:
         o["step"] = "start"
-    ob_css()
-    if signed_in() and ss.get("_db_error"):
-        st.warning(f"Signed in, but the database can't be reached, so progress won't be saved yet. ({ss._db_error})",
-                   icon="⚠️")
-    OB_SCREENS[o["step"]]()
+    with st.container(key="pm-onboarding"):   # the stylesheet hides the sidebar and narrows the page under this
+        if signed_in() and ss.get("_db_error"):
+            st.warning(f"Signed in, but the database can't be reached, so progress won't be saved yet. ({ss._db_error})",
+                       icon="⚠️")
+        OB_SCREENS[o["step"]]()
 
 
 if ss.get("onboarding"):
@@ -1777,11 +1775,13 @@ def radar(areas, series, height=430):
                                       fillcolor=s_.get("fillcolor"), mode="lines+markers" if s_.get("dots") else "lines",
                                       marker=dict(size=7, color=s_["color"]),
                                       hovertemplate="%{theta}: %{r:.1f}<extra>" + s_["name"] + "</extra>"))
-    fig.update_layout(polar=dict(domain=dict(x=[0.14, 0.86], y=[0.04, 0.96]), bgcolor=PALETTE["card"],
+    # generous margins and a smaller plot area so long labels such as "Communication" are never clipped
+    fig.update_layout(polar=dict(domain=dict(x=[0.2, 0.8], y=[0.08, 0.92]), bgcolor=PALETTE["card"],
                                  radialaxis=dict(range=[0, 100], tickvals=[25, 50, 75, 100], gridcolor=PALETTE["line"],
                                                  tickfont=dict(size=10, color=MUTED)),
                                  angularaxis=dict(gridcolor=PALETTE["line"], linecolor=PALETTE["line"], tickfont=dict(size=13, color=TEXT), rotation=90, direction="clockwise")),
-                      showlegend=True, legend=dict(orientation="h", y=-0.12), margin=dict(l=20, r=20, t=30, b=20),
+                      showlegend=True, legend=dict(orientation="h", y=-0.08, x=0.5, xanchor="center"),
+                      margin=dict(l=48, r=48, t=40, b=40),
                       height=height, paper_bgcolor="rgba(0,0,0,0)")
     return fig
 
@@ -1802,9 +1802,11 @@ def trend(areas):
                                      textposition="top center", showlegend=False,
                                      marker=dict(symbol="star", size=13, color=A[a]["color"]),
                                      hovertemplate=f"{A[a]['short']} mastered level {m['level']} on day {m['day']}<extra></extra>"))
-    fig.update_layout(height=330, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
-                      xaxis=dict(title="Day", gridcolor=PALETTE["grid"]), yaxis=dict(title="Score", gridcolor=PALETTE["grid"]),
-                      legend=dict(orientation="v", x=1.01, y=1), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+    fig.update_layout(height=380, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
+                      xaxis=dict(title="Day", gridcolor=PALETTE["grid"]),
+                      yaxis=dict(title="Score", gridcolor=PALETTE["grid"], range=[0, 105]),
+                      legend=dict(orientation="h", x=0, y=-0.22, xanchor="left", yanchor="top"),
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
     return fig
 
 
@@ -1825,16 +1827,26 @@ def topic_drilldown(a):
         fig.update_layout(height=70 + 46 * len(practised), margin=dict(l=10, r=40, t=34, b=10),
                           xaxis=dict(range=[0, 100], gridcolor=PALETTE["grid"]), yaxis=dict(autorange="reversed"),
                           paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", showlegend=False,
-                          font=dict(family="Source Sans Pro, sans-serif", size=13))
+                          font=dict(size=13))
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
     st.dataframe(pd.DataFrame([{"Topic": r["topic"], "Weight": "●" * r["weight"] if r["weight"] else "off",
                                 "Sessions": r["sessions"], "Score": r["score"], "Change": r["change"]} for r in rows]),
                  hide_index=True, width="stretch",
                  column_config={"Score": st.column_config.NumberColumn(format="%.1f"),
                                 "Change": st.column_config.NumberColumn(format="%+.1f", help="Since the topic was first practised")})
-    st.caption("A topic gets its own score once you finish a task on it, starting from the area's score at that time; "
-               "the area score moves with every task in the area. Change topics and weights in Setup."
-               if rows else "No topics yet. Pick some in Setup.")
+    if rows:
+        avg = [r["score"] for r in rows if r["score"] is not None]
+        gap = S.score(L, a) - sum(avg) / len(avg) if avg else 0
+        st.caption(
+            "**How the area score relates to its topics.** The area score moves with every graded task in the area, "
+            "including tasks with no topic, the daily game and reviews. A topic's score moves only with tasks on that "
+            "topic, and starts from the area's score on the day you first practised it. Both use the same rule: the "
+            "change is 6 × (your result − the expected result), smaller near 0 and 100. So the area is not the "
+            "average of its topics, and topics first practised when the area was lower can sit below it."
+            + (f" Here the area is {gap:+.1f} points from the average of its topics." if abs(gap) >= 3 else "")
+            + " Change topics and weights in Setup.")
+    else:
+        st.caption("No topics yet. Pick some in Setup.")
 
 
 with tab_progress:
@@ -1862,8 +1874,9 @@ with tab_progress:
         st.plotly_chart(trend(areas), width="stretch")
         st.caption("How a score moves: every task is pitched relative to your level, as in a chess rating. Beat the "
                    "expected result at that difficulty and the score rises; fall short and it drops slightly. Gains "
-                   "get smaller as a score nears 100 (a fifth of the size at 90), and only the first graded task in "
-                   "an area each day moves its score.")
+                   "get smaller as a score nears 100 (a fifth of the size at 90). The first graded task in an area each "
+                   "day counts in full and extra practice counts at half weight, then a quarter. Reaching "
+                   f"{S.MASTERY} masters the area and moves it to a harder level.")
 
     st.markdown("#### Inside each area")
     pick = st.segmented_control("Area", areas, format_func=lambda a: A[a]["name"], default=areas[0] if areas else None,
@@ -2163,7 +2176,10 @@ def type_tab():
         st.markdown("**Trajectory**")
         st.write(f"{tr['label']} ({sign(tr['change'])} average over 7 days in your core areas). The code's last "
                  "letter: R rising, S steady, D slipping.")
-    if TI["first_type"]["id"] != t["id"]:
+    change = f"{TI['first_type']['id']}->{t['id']}"
+    seen = L.setdefault("seen_notes", {})
+    if TI["first_type"]["id"] != t["id"] and seen.setdefault(change, S.day(L)) == S.day(L):
+        # shown on the day this change is first noticed, not on every visit after it
         st.info(f"On Day {L['history'][0]['day']} your type was **{TI['first_type']['name']}**. It changed as your "
                 f"strongest areas changed.", icon="🔀")
     if TI["close_to"]:

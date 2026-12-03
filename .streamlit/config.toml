@@ -1,16 +1,29 @@
-# Day and night themes. Users switch in the sidebar ("Appearance") or in the app menu's Settings;
+# One font and one card style for the whole app. Users switch day and night in the sidebar ("Appearance");
 # with no choice made, the app follows the device's light or dark setting.
+[theme]
+font = "sans-serif"
+headingFont = "sans-serif"
+codeFont = "monospace"
+baseRadius = "12px"
+buttonRadius = "10px"
+
 [theme.light]
 primaryColor = "#2B3A67"
 backgroundColor = "#F6F7F3"
 secondaryBackgroundColor = "#ECEEE9"
 textColor = "#171C26"
+borderColor = "#D8DCD3"
 
 [theme.dark]
 primaryColor = "#6C84D6"
 backgroundColor = "#13161C"
 secondaryBackgroundColor = "#1E232B"
 textColor = "#E5E7EB"
+borderColor = "#333A46"
+
+[client]
+# Viewers see no developer options in the toolbar; app CSS hides the rest of Streamlit's chrome.
+toolbarMode = "minimal"
 
 [server]
 runOnSave = false
