@@ -281,10 +281,10 @@ def pick_topics(at, first=None):
         click(at, "ob-next")
 
 
-def finish_setup(at, level=2, intensity="standard"):
-    """Answer every level question, pick an intensity, skip the key if asked, and start."""
-    while at.session_state["ob"]["step"] == "level":
-        click(at, f"opt-lvl-{level}")
+def finish_setup(at, intensity="standard"):
+    """Skip the placement test, pick an intensity, skip the key if asked, and start."""
+    if at.session_state["ob"]["step"] == "placement":
+        click(at, "opt-plc-no")
     click(at, f"opt-int-{intensity}")
     if at.session_state["ob"]["step"] == "key":
         click(at, "ob-skip")
@@ -328,12 +328,9 @@ def test_topic_bubbles_one_area_per_screen_with_weights_and_own_topic(monkeypatc
     click(at, "ob-next")
     assert o()["ti"] == 1  # next area: Technology
     pick_topics(at)
-    assert o()["step"] == "level"
-    asked = []
-    while o()["step"] == "level":
-        asked.append(next(m.value for m in at.markdown if "How would you rate" in m.value))
-        click(at, "opt-lvl-3")
-    assert len(asked) == 5 and "Communication" in asked[0] and "Creativity" in asked[4]
+    assert o()["step"] == "placement"
+    assert any("quick test" in m.value for m in at.markdown)
+    click(at, "opt-plc-no")                         # skip the test: everything starts at 50
     click(at, "opt-int-light")
     assert o()["step"] == "key"
     click(at, "ob-skip")
@@ -342,7 +339,7 @@ def test_topic_bubbles_one_area_per_screen_with_weights_and_own_topic(monkeypatc
     assert L["selected"] == AREAS and L["intensity"] == "light"
     assert L["topics"]["comm"] == {"Public speaking": 2, "Clear writing": 3, "Japanese": 3}
     assert L["own_topics"]["comm"] == ["Japanese"] and L["topics"]["soft"] == {TOPICS["soft"][0]: 1}
-    assert all(L["history"][0]["s"][a] == 70 for a in AREAS)
+    assert all(L["history"][0]["s"][a] == 50 for a in AREAS)
     assert len(at.tabs) == 6
     assert not any("No type yet" in m.value for m in at.markdown)
 
@@ -355,9 +352,12 @@ def test_back_buttons_keep_answers(monkeypatch):
     click(at, "ob-back")
     assert at.session_state["ob"]["ti"] == 0 and at.button(key="bub-ob-comm-2").label.endswith("●")
     pick_topics(at)
-    click(at, "opt-lvl-4")
+    click(at, "opt-plc-yes")
+    click(at, "opt-q-1")
     click(at, "ob-back")
-    assert at.session_state["ob"]["li"] == 0 and at.button(key="opt-lvl-4").label.startswith("✓")
+    assert at.session_state["ob"]["qi"] == 0 and at.button(key="opt-q-1").label.startswith("✓")
+    click(at, "ob-back")
+    assert at.session_state["ob"]["step"] == "placement"
     click(at, "ob-back")
     assert at.session_state["ob"]["step"] == "topics" and at.session_state["ob"]["ti"] == 4
 
@@ -367,8 +367,7 @@ def test_key_screen_connects_for_this_session(monkeypatch):
     monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
     at = walk_to_topics(run(new_app(skip_onboarding=False)))
     pick_topics(at)
-    while at.session_state["ob"]["step"] == "level":
-        click(at, "opt-lvl-2")
+    click(at, "opt-plc-no")
     click(at, "opt-int-standard")
     at.text_input(key="ob-key").set_value("sk-ant-api03-test-key-1111")
     click(at, "ob-next")
@@ -639,3 +638,30 @@ def test_day_night_switch_keeps_the_session(monkeypatch):
     run(at2)
     assert at2.session_state["learner"]["name"] == "Kept"
     assert "restore" not in at2.query_params
+
+
+def test_placement_test_sets_starting_scores(monkeypatch):
+    from polymath.placement import PLACEMENT
+    no_keys(monkeypatch)
+    at = walk_to_topics(run(new_app(skip_onboarding=False)))
+    pick_topics(at)
+    click(at, "opt-plc-yes")
+    seen = []
+    # Everything right in Reasoning, nothing right in Creativity, easy + medium right elsewhere.
+    while at.session_state["ob"]["step"] == "test":
+        q = PLACEMENT[at.session_state["ob"]["qi"]]
+        seen.append(q["area"])
+        if q["area"] == "crea":
+            click(at, "ob-q-skip")
+        elif q["area"] == "fin" or q["level"] != "hard":
+            click(at, f"opt-q-{q['answer']}")
+        else:
+            click(at, f"opt-q-{(q['answer'] + 1) % len(q['options'])}")
+    assert len(seen) == len(PLACEMENT) == 15
+    assert at.session_state["ob"]["step"] == "test_result"
+    start = at.session_state["ob"]["start"]
+    assert start == {"comm": 50, "soft": 50, "lead": 50, "fin": 70, "crea": 30}
+    click(at, "ob-next")
+    finish_setup(at)
+    L = at.session_state["learner"]
+    assert L["history"][0]["s"] == {a: float(v) for a, v in start.items()}

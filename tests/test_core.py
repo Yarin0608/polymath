@@ -322,7 +322,7 @@ def _learner_with_own_areas():
 def test_new_learner_with_own_areas():
     s = _learner_with_own_areas()
     assert s["selected"] == ["comm", "lead", "fin", "x-japanese", "x-guitar"]
-    assert s["rated"] == s["selected"]
+    assert s["rated"] == list(AREAS) + ["x-japanese", "x-guitar"]   # every core area starts at 50, so it counts as rated
     assert s["history"][0]["s"]["x-japanese"] == 30 and s["history"][0]["s"]["soft"] == 50
     assert s["plans"]["x-japanese"]["pending"] and "drill" in s["plans"]["x-guitar"]
     assert s["custom_areas"]["x-guitar"]["color"] != s["custom_areas"]["x-japanese"]["color"]
@@ -349,7 +349,7 @@ def test_old_saved_files_count_every_area_as_rated():
 
 def test_starting_level_replaces_placeholder_history():
     s = _learner_with_own_areas()
-    assert "soft" not in s["rated"]
+    s["rated"].remove("soft")   # an area left unrated by an earlier version
     S.close_day(s)
     S.set_start_level(s, "soft", 72)
     assert all(h["s"]["soft"] == 72 for h in s["history"]) and "soft" in s["rated"]
@@ -544,3 +544,17 @@ def test_article_prompt_matches_level_and_intensity():
                                      "why": "Goes deeper."}])
     assert links[0] == {"title": "x", "source": "a.org", "url": "https://a.org/x", "why": "Goes deeper.",
                         "level": "advanced", "minutes": 12}
+
+
+def test_new_learners_start_at_50_and_placement_maps_30_to_70():
+    from polymath.placement import PLACEMENT, score_placement
+    s = S.new_learner("A", AREAS, "standard")
+    assert all(v == 50 for v in s["history"][0]["s"].values()) and S.START_SCORE == 50
+    assert {q["area"] for q in PLACEMENT} == set(AREAS)
+    assert all(sorted(q["level"] for q in PLACEMENT if q["area"] == a) == ["easy", "hard", "medium"] for a in AREAS)
+    assert all(0 <= q["answer"] < len(q["options"]) for q in PLACEMENT)
+    right = {i: q["answer"] for i, q in enumerate(PLACEMENT)}
+    assert set(score_placement(right).values()) == {70}
+    assert set(score_placement({}).values()) == {30}
+    easy_medium = {i: q["answer"] for i, q in enumerate(PLACEMENT) if q["level"] != "hard"}
+    assert set(score_placement(easy_medium).values()) == {50}

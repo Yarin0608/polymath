@@ -21,6 +21,7 @@ from .content import DEMO_LOG, SAMPLE_PLANS, custom_sample_plan
 from .scoring import clamp, round1, update
 
 VERSION = 4   # 4: Fitness removed
+START_SCORE = 50   # every area starts here: the middle of the 0-100 scale
 
 DEMO_START = {"comm": 48, "soft": 36, "lead": 43, "fin": 57, "crea": 49}
 DEMO_END = {"comm": 61, "soft": 47, "lead": 49, "fin": 70, "crea": 57}
@@ -41,15 +42,16 @@ def _base(name, selected, intensity):
     }
 
 
-def new_learner(name: str, selected: list, intensity: str, ratings: dict, custom=None, topics=None,
+def new_learner(name: str, selected: list, intensity: str, ratings: dict | None = None, custom=None, topics=None,
                 own_topics=None) -> dict:
-    """A new learner. Day 1 scores come from the learner's self-rating and move with graded work.
+    """A new learner. Every area starts at START_SCORE (the middle of the scale) and moves with graded work.
 
-    selected: core area keys. custom: [{"name", "focus", "kind", "rating"}] for areas the learner adds.
-    Core areas the learner didn't pick start at 50 and are marked unrated until they set a level."""
+    selected: core area keys. ratings: optional starting scores by area, used by tests and imports.
+    custom: [{"name", "focus", "kind", "rating"}] for areas a learner added in an earlier version."""
+    ratings = ratings or {}
     s = _base(name, selected, intensity)
-    s["history"] = [{"day": 1, "s": {a: float(ratings.get(a, 50)) for a in AREAS}}]
-    s["rated"] = [a for a in AREAS if a in selected]
+    s["history"] = [{"day": 1, "s": {a: float(ratings.get(a, START_SCORE)) for a in AREAS}}]
+    s["rated"] = list(AREAS)
     for c in custom or []:
         add_custom_area(s, c["name"], c.get("focus", ""), c["kind"], c.get("rating", 50))
     for a, ws in (topics or {}).items():

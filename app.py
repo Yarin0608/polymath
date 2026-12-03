@@ -42,6 +42,7 @@ from polymath.areas import (AREA, AREAS, COMPARE_AREAS, CUSTOM_COLORS, CUSTOM_KI
                             clean_name, core_of, name_taken, ordered)
 from polymath.content import SAMPLE_COUNCIL, SAMPLE_PUZZLES
 from polymath.featured import FEATURED_NAMES, featured_people, slug  # noqa: E402
+from polymath.placement import PLACEMENT, score_placement  # noqa: E402
 from polymath.llm import PROVIDERS, LLMError, MODEL_FAST, MODEL_MAIN, detect_provider, from_env, make_llm
 from polymath.role_models import (FAMILIES, FIGURES, TYPE, TYPES, POLYMATH_SPREAD, builtin_people, code_for, compare,
                                   describe, figure_matches, person_type, rated_areas)
@@ -594,13 +595,10 @@ def add_area_form(form_key, taken_extra=(), with_rating=False):
     return {"name": nm, "focus": focus.strip(), "kind": kind, "rating": rating}
 
 
-LEVELS = [("Just starting", 15), ("A little experience", 30), ("Comfortable", 50), ("Strong", 70), ("Expert", 88)]
-LEVEL_NAME = {v: label for label, v in LEVELS}
 OWN_TOPIC_EXAMPLES = {"comm": "Japanese, Mandarin, podcasting", "soft": "Rust, iOS apps, Excel VBA",
                       "lead": "parenting, volunteering, mentoring",
                       "fin": "chess, real estate, accounting", "crea": "pottery, video editing, cooking"}
 N_AREAS = len(AREAS)
-OB_UNITS = 2 * N_AREAS + 3  # topics per area, level per area, intensity, key, ready
 
 BUBBLE_BASE_CSS = """
 @keyframes pm-float {0%, 100% {transform: translateY(0);} 50% {transform: translateY(-6px);}}
@@ -660,8 +658,9 @@ def topic_bubbles(a, names, weights, key_prefix, on_tap, add_key=None):
 
 
 def ob():
-    return ss.setdefault("ob", {"step": "start", "ti": 0, "li": 0, "topics": {a: {} for a in AREAS},
-                                "own": {a: [] for a in AREAS}, "levels": {}, "intensity": None, "name": ""})
+    return ss.setdefault("ob", {"step": "start", "ti": 0, "topics": {a: {} for a in AREAS},
+                                "own": {a: [] for a in AREAS}, "intensity": None, "name": "",
+                                "test": None, "qi": 0, "answers": {}, "start": {}})
 
 
 def ob_go(step, **kw):
@@ -713,9 +712,12 @@ def ob_kicker(a, i):
 
 def ob_progress(step):
     o = ob()
-    unit = {"topics": o["ti"], "own_topic": o["ti"], "level": N_AREAS + o["li"], "intensity": 2 * N_AREAS,
-            "key": 2 * N_AREAS + 1, "ready": 2 * N_AREAS + 2}[step]
-    return unit / OB_UNITS
+    n, nq = N_AREAS, len(PLACEMENT)
+    extra = nq + 1 if o.get("test") is not False else 0   # count the test until the learner skips it
+    unit = {"topics": o["ti"], "own_topic": o["ti"], "placement": n, "test": n + 1 + o.get("qi", 0),
+            "test_result": n + 1 + nq, "intensity": n + 1 + extra, "key": n + 2 + extra,
+            "ready": n + 3 + extra}[step]
+    return unit / (n + 4 + extra)
 
 
 def ob_first_step():
@@ -806,7 +808,7 @@ def ob_topics():
     last = o["ti"] == N_AREAS - 1
     if st.button("Continue", key="ob-next", type="primary", width="stretch", disabled=not ws):
         if last:
-            ob_go("level", li=0)
+            ob_go("placement")
         o["ti"] += 1
         st.rerun()
 
@@ -832,34 +834,74 @@ def ob_own_topic():
             ob_go("topics")
 
 
-def ob_level():
+def ob_placement():
     o = ob()
-    a = AREAS[o["li"]]
-    d = AREA[a]
+    ob_header(back=lambda: ob_go("topics", ti=N_AREAS - 1), progress=ob_progress("placement"))
+    ob_question("Want a quick test to find your starting point?",
+                f"Everyone starts at {S.START_SCORE} in every area. A short test, {len(PLACEMENT)} questions and "
+                "about 3 minutes, can set a starting point for each area instead.")
+    if st.button(f"**Take the quick test** · {len(PLACEMENT)} questions, about 3 minutes", key="opt-plc-yes",
+                 width="stretch"):
+        ob_go("test", test=True, qi=0, answers={}, start={})
+    if st.button(f"**Skip** · start every area at {S.START_SCORE}", key="opt-plc-no", width="stretch"):
+        ob_go("intensity", test=False, start={})
+    st.caption("Either way, your scores move with every task you finish.")
+
+
+def ob_test():
+    o = ob()
+    q = PLACEMENT[o["qi"]]
+    d = AREA[q["area"]]
 
     def back():
-        if o["li"] == 0:
-            ob_go("topics", ti=N_AREAS - 1)
-        o["li"] -= 1
+        if o["qi"] == 0:
+            ob_go("placement")
+        o["qi"] -= 1
         st.rerun()
 
-    ob_header(back=back, progress=ob_progress("level"))
-    ob_kicker(a, o["li"])
-    ob_question(f"How would you rate your {d['name']} today?",
-                f"Your {d['agent']} pitches your first tasks at this level.")
-    current = o["levels"].get(a)
-    for i, (label, v) in enumerate(LEVELS):
-        if st.button(("✓ " if current == v else "") + f"**{label}**", key=f"opt-lvl-{i}", width="stretch"):
-            o["levels"][a] = v
-            if o["li"] + 1 < N_AREAS:
-                o["li"] += 1
-                st.rerun()
-            ob_go("intensity")
+    ob_header(back=back, progress=ob_progress("test"))
+    st.markdown(f"<div class='pm-agent' style='--c:{d['color']};margin-top:16px'>Question {o['qi'] + 1} of "
+                f"{len(PLACEMENT)} · {esc(d['name'])}</div>", unsafe_allow_html=True)
+    head, _, code = q["q"].partition("\n\n")
+    ob_question(head)
+    if code:
+        st.code(code, language="python")
+
+    def answer(i):
+        o["answers"][o["qi"]] = i
+        if o["qi"] + 1 < len(PLACEMENT):
+            o["qi"] += 1
+            st.rerun()
+        ob_go("test_result", start=score_placement(o["answers"]))
+
+    chosen = o["answers"].get(o["qi"], -1)
+    for i, opt in enumerate(q["options"]):
+        if st.button(("✓ " if chosen == i else "") + opt.replace("$", "\\$"), key=f"opt-q-{i}", width="stretch"):
+            answer(i)
+    if st.button("I don't know", key="ob-q-skip", type="tertiary"):
+        answer(None)
+
+
+def ob_test_result():
+    o = ob()
+    ob_header(back=lambda: ob_go("test", qi=len(PLACEMENT) - 1), progress=ob_progress("test_result"))
+    right = sum(o["answers"].get(i) == q["answer"] for i, q in enumerate(PLACEMENT))
+    ob_question("Here's where you start.", f"You got {right} of {len(PLACEMENT)} right. Harder questions count "
+                                         "more. Your scores move with every task from here.")
+    for a in AREAS:
+        d, v = AREA[a], o["start"].get(a, S.START_SCORE)
+        st.markdown(f"<div style='margin:10px 0 4px'><b>{esc(d['name'])}</b>"
+                    f"<span style='float:right;font-family:monospace'>{v}</span></div>"
+                    f"<div class='pm-steps'><div style='width:{v}%;background:{d['color']}'></div></div>",
+                    unsafe_allow_html=True)
+    st.write("")
+    if st.button("Continue", key="ob-next", type="primary", width="stretch"):
+        ob_go("intensity")
 
 
 def ob_intensity():
     o = ob()
-    ob_header(back=lambda: ob_go("level", li=N_AREAS - 1), progress=ob_progress("intensity"))
+    ob_header(back=lambda: ob_go("test_result" if o.get("test") else "placement"), progress=ob_progress("intensity"))
     ob_question("How much time can you give each day?", "Change it any time in Setup.")
     for k, v in INTENSITY.items():
         mark = "✓ " if o["intensity"] == k else ""
@@ -920,9 +962,8 @@ def ob_ready():
     ob_question(f"You're all set, {name.split()[0]}.", "Meet your coaches.")
     for a in AREAS:
         d = AREA[a]
-        level = LEVEL_NAME.get(o["levels"].get(a), "Comfortable")
         st.markdown(f"<div class='pm-head' style='--c:{d['color']};margin-bottom:10px'><div>"
-                    f"<div class='pm-agent'>{esc(d['agent'])} · starting at {level.lower()}</div>"
+                    f"<div class='pm-agent'>{esc(d['agent'])} · starts at {o['start'].get(a, S.START_SCORE)}</div>"
                     f"<div class='pm-area'>{esc(d['name'])}</div>"
                     f"<div style='color:{MUTED};font-size:14px'>{esc(mix_text(o['topics'][a]))}</div></div></div>",
                     unsafe_allow_html=True)
@@ -932,9 +973,8 @@ def ob_ready():
     if ss.get("ob_from") == "button" and signed_in() and not L.get("demo"):
         st.caption("Starting again replaces the progress saved to your account.")
     if st.button("Start today's training", key="ob-next", type="primary", width="stretch"):
-        ratings = {a: o["levels"].get(a, 50) for a in AREAS}
         learner = S.new_learner(name if name != "there" else "Learner", AREAS, o["intensity"] or "standard",
-                                ratings, topics=o["topics"], own_topics=o["own"])
+                                o.get("start") or {}, topics=o["topics"], own_topics=o["own"])
         prime_plans(learner, list(AREAS))
         ss.learner = learner
         ss.timers = {}
@@ -946,7 +986,8 @@ def ob_ready():
 
 
 OB_SCREENS = {"start": ob_start, "name": ob_name, "topics": ob_topics, "own_topic": ob_own_topic,
-              "level": ob_level, "intensity": ob_intensity, "key": ob_key, "ready": ob_ready}
+              "placement": ob_placement, "test": ob_test, "test_result": ob_test_result,
+              "intensity": ob_intensity, "key": ob_key, "ready": ob_ready}
 
 
 def onboarding():
@@ -2000,15 +2041,6 @@ def setup_areas():
             L["selected"] = ordered(L, L["selected"] + missing)
             persist()
             st.rerun()
-    for a in [a for a in L["selected"] if a not in L["rated"]]:
-        with st.form(f"rate-{a}"):
-            v = st.slider(f"Where are you now in {A[a]['name']}?", 0, 100, 50, key=f"start-{a}",
-                          help="0 novice, 50 competent, 100 expert")
-            st.caption("You haven't rated this area yet, so its score starts wherever you set it.")
-            if st.form_submit_button("Set starting level"):
-                S.set_start_level(L, a, v)
-                persist()
-                st.rerun()
     pick = st.segmented_control("Area", AREAS, format_func=lambda a: AREA[a]["name"], default=AREAS[0],
                                 key="setup-area", label_visibility="collapsed") or AREAS[0]
     setup_topics(pick)

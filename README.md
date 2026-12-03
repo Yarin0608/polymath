@@ -8,7 +8,7 @@ CPSC 1710 (Yale, Fall 2026) final project.
 
 | Feature | How it works |
 |---|---|
-| **App-style first run** | One question per screen: sign in with Google (or try the demo), then for each area tap topic bubbles, rate yourself, pick an intensity, connect an AI key, and start. Returning signed-in users go straight to today's training. |
+| **App-style first run** | One question per screen: sign in with Google (or try the demo), then for each area tap topic bubbles, optionally take a 15-question placement test, pick an intensity, connect an AI key, and start. Returning signed-in users go straight to today's training. |
 | **Topics with weights** | Each area offers 12 topics (Python, Negotiation, Public speaking, Running, Investing…) and learners can add their own, such as Japanese under Communication. Tapping a bubble cycles its weight from one to five dots and then off; each agent picks the next topic so that, over time, topics come up in proportion to their weights. Edit topics any time in Setup. |
 | **Five areas, one agent each** | Communication (Rhetoric coach), Technology (Technology tutor), People (People mentor), Reasoning (Reasoning tutor), Creativity (Creativity coach). |
 | **Areas added in an earlier version** | Learners who added whole areas before topics existed keep them; they still get a coach and a score, and can delete them in Setup. |
@@ -107,7 +107,7 @@ tests/                  offline unit tests and headless app tests
 ## Limitations
 
 - Scores come from LLM grading and self-reports; how well they track real skill is what the evaluation tests.
-- Day 1 scores for a new learner come from a self-rating.
+- Every area starts at 50. A learner can instead take an optional placement test at sign-up: three questions per area (easy, medium, hard, worth 1, 2 and 3 points), mapped onto 30–70, so getting the easy and medium questions right lands on 50. Creativity uses Remote Associates items.
 - Areas a learner adds rely on general-purpose prompts rather than graders tuned for one subject, and the practice log is self-reported.
 - The demo learner's 30 days are simulated, not real usage.
 - Ratings of real people are AI estimates from public sources and can be wrong; the app shows the evidence and sources so they can be checked.
