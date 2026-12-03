@@ -9,6 +9,7 @@ Every function that calls a model takes `llm` (an llm.LLM). Offline estimates
 are used when there is no key, so the app still works in demo mode.
 """
 
+import random
 import re
 
 from .areas import AREA, INTENSITY, area_key_for, area_map, topic_kind
@@ -32,8 +33,11 @@ def word_count(text: str) -> int:
 # ---------------------------------------------------------------- daily plans
 
 SCHEMAS = {
-    "quiz": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"quiz":[{"q":"...","options":["...","...","...","..."],"answer":0,"why":"one sentence"}],"applied_adjustment":"..."}\n'
-            'Exactly 3 quiz items. "answer" is the index 0-3 of the correct option; vary which index is correct.',
+    "quiz": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"quiz":[{"q":"...","type":"recall or application","options":["...","...","...","..."],"answer":0,"why":"one sentence"}],"applied_adjustment":"..."}\n'
+            'Exactly 3 quiz items. "answer" is the index 0-3 of the correct option. At least one item is an '
+            '"application" question: a short situation, two rewrites or a small case, asking which is better or what '
+            'to do, not a definition. Write all four options of a question at a similar length (none more than about '
+            'a third longer than the others) and make the wrong ones plausible, so length and wording give nothing away.',
     "comm": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"prompt":{"task":"what to explain, written to follow the word Explain","audience":"who it is for","limit":80},"applied_adjustment":"..."}\n'
             '"limit" is a word limit between 50 and 120.',
     "crea": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"prompt":{"object":"an everyday object with its article, e.g. a paper clip","task":"List as many unusual uses as you can."},"applied_adjustment":"..."}',
@@ -177,6 +181,7 @@ def find_articles(llm, s: dict, a: str, plan: dict | None = None) -> list:
 
 
 def plan_prompt(s: dict, a: str, topic: str | None = None) -> str:
+    from . import lessons
     A = area_map(s)
     d, I = A[a], INTENSITY[s["intensity"]]
     notes = st.recent_notes(s, a, 3)
@@ -214,6 +219,7 @@ def plan_prompt(s: dict, a: str, topic: str | None = None) -> str:
         "exist at that exact URL, preferably stable, well-known pages (Wikipedia, official documentation, Harvard "
         "Business Review, university or government sites, major publications). Never guess or build a URL; give "
         "fewer links rather than one you are unsure of.\n"
+        + ("" if custom else lessons.history_prompt(s, a, st.day(s))) + "\n"
         f"Return only JSON in this shape:\n{(CUSTOM_SCHEMAS if (custom or topic) else SCHEMAS)[kind]}"
     )
 
@@ -233,6 +239,9 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
     if links:
         reading["links"] = links
     plan = {"reading": reading, "applied_adjustment": _s(j.get("applied_adjustment"), 300) or ""}
+    plan["skill"] = _s(j.get("skill"), 60) or ""
+    plan["review"] = j.get("review") is True or str(j.get("review")).lower() == "true"
+    plan["review_of"] = _s(j.get("review_of"), 120) or "" if plan["review"] else ""
     kind = kind or AREA[a]["kind"]
     if kind == "quiz":
         items = j.get("quiz")
@@ -247,7 +256,9 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
                 return None
             if not _s(q.get("q")) or not isinstance(opts, list) or len(opts) != 4 or not all(_s(str(o)) for o in opts) or not 0 <= ans <= 3:
                 return None
-            quiz.append({"q": _s(q["q"], 300), "options": [_s(str(o), 200) for o in opts], "answer": ans, "why": _s(q.get("why"), 300) or ""})
+            qtype = "application" if str(q.get("type", "")).lower().startswith("app") else "recall"
+            quiz.append(shuffle_options({"q": _s(q["q"], 300), "type": qtype, "options": [_s(str(o), 200) for o in opts],
+                                         "answer": ans, "why": _s(q.get("why"), 300) or ""}))
         plan["quiz"] = quiz
     elif kind == "comm":
         p = j.get("prompt") or {}
@@ -282,6 +293,7 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
                 return None
         if not all(o["text"] for o in options):
             return None
+        random.Random(situation).shuffle(options)
         plan["scenario"] = {"situation": situation, "options": options, "debrief": _s(sc.get("debrief"), 420) or ""}
     elif kind == "practice":
         dr = j.get("drill") or {}
@@ -297,17 +309,82 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
     return plan
 
 
-def generate_plan(llm, s: dict, a: str, topic: str | None = None, articles: bool = True):
+def shuffle_options(q: dict) -> dict:
+    """Put a question's options in random order, keeping track of the right one."""
+    order = list(range(len(q["options"])))
+    random.Random(q["q"] + "|".join(q["options"])).shuffle(order)
+    return {**q, "options": [q["options"][i] for i in order], "answer": order.index(q["answer"])}
+
+
+def answer_is_longest(q: dict) -> bool:
+    """True when the right option is clearly the longest, a giveaway test-takers learn to exploit."""
+    right = len(q["options"][q["answer"]])
+    others = [len(o) for i, o in enumerate(q["options"]) if i != q["answer"]]
+    return bool(others) and right > 1.15 * max(others) and right - max(others) >= 4
+
+
+def longest_answer_rate(questions: list) -> float:
+    """Share of questions whose right answer is the single longest option. Should stay at or under about 30%."""
+    if not questions:
+        return 0.0
+    hits = 0
+    for q in questions:
+        lens = [len(o) for o in q["options"]]
+        right = lens[q["answer"]]
+        hits += right == max(lens) and lens.count(right) == 1
+    return hits / len(questions)
+
+
+def plan_problems(s: dict, a: str, plan: dict) -> list:
+    """Quality problems that make a plan worth asking for again: a repeated lesson, or a quiz whose answers
+    can be guessed from option length, or one with no application question."""
+    from . import lessons
+    probs = []
+    rep = lessons.find_repeat(s, a, plan, st.day(s)) if a in lessons.CURRICULUM else None
+    if rep:
+        probs.append(f'The reading repeats an earlier lesson ("{rep["title"]}", Day {rep["day"]}). Teach a different '
+                     'idea from the current skill, or mark it as a review with a harder, applied exercise.')
+    quiz = plan.get("quiz") or []
+    if quiz:
+        if sum(answer_is_longest(q) for q in quiz) >= 2:
+            probs.append("In most questions the correct option is clearly the longest. Write all four options at a "
+                         "similar length.")
+        if not any(q.get("type") == "application" for q in quiz):
+            probs.append('No question is an "application" question. Make at least one ask which of two approaches '
+                         "or rewrites is better, or what to do in a short situation.")
+    return probs
+
+
+def generate_plan(llm, s: dict, a: str, topic: str | None = None, articles: bool = True, attempts: int = 3):
     """Ask the area's agent for a new plan on the next topic in rotation. Returns the plan, or None.
 
-    With a provider that can search the web, the agent then searches for further reading picked for the
-    learner's level and intensity; otherwise the links it suggested while planning are kept if they open."""
+    A draft with quality problems (see plan_problems) is sent back with the problems listed, up to `attempts`
+    drafts in all. If the last draft still repeats an earlier lesson, it is labelled as a review rather than
+    shown as new. With a provider that can search the web, the agent then searches for further reading picked
+    for the learner's level and intensity; otherwise the links it suggested while planning are kept if they open."""
+    from . import lessons
     d = area_map(s)[a]
     if topic is None and not d.get("custom"):
         topic = st.next_topic(s, a)
     kind = d["kind"] if d.get("custom") else topic_kind(a, topic)
-    j = llm.json(plan_prompt(s, a, topic), tier="fast", max_tokens=2400)
-    plan = normalize_plan(a, j, kind)
+    plan, fix = None, ""
+    for _ in range(max(1, attempts)):
+        j = llm.json(plan_prompt(s, a, topic) + fix, tier="fast", max_tokens=2400)
+        draft = normalize_plan(a, j, kind)
+        if not draft:
+            continue
+        plan = draft
+        probs = plan_problems(s, a, plan)
+        if not probs:
+            break
+        fix = "\nYour last draft had these problems. Fix them in a new draft:\n- " + "\n- ".join(probs)
+    if plan and a in lessons.CURRICULUM:
+        rep = lessons.find_repeat(s, a, plan, st.day(s))
+        if rep:
+            plan["review"], plan["review_of"] = True, rep["title"]
+        sk = lessons.skill_for(s, a)
+        plan["skill"] = plan.get("skill") or sk["skill"]
+        plan["skill_pos"] = f"{sk['lesson']} of {lessons.LESSONS_PER_SKILL}" if not plan["review"] else ""
     if plan and articles and getattr(llm, "can_search", False):
         if topic:
             plan["topic"] = topic

@@ -574,13 +574,112 @@ def test_gains_shrink_near_the_top_and_losses_near_the_bottom():
     assert 97 < v < 100
 
 
-def test_only_the_first_graded_task_each_day_moves_the_score():
+def test_extra_practice_counts_at_decreasing_weight():
     s = S.new_learner("A", AREAS, "standard")
     d1 = S.apply_activity(s, "soft", 100, "Quiz", 25)
-    xp = s["xp"]
     d2 = S.apply_activity(s, "soft", 100, "Quiz again", 25)
-    assert d1 > 0 and d2 == 0 and not s["last_counted"] and s["xp"] == xp + 25
-    assert S.score(s, "soft") == 50 + d1 and "XP only" in s["log"][-1]["text"]
-    assert S.apply_activity(s, "fin", 100, "Other area", 25) > 0      # other areas still count
+    d3 = S.apply_activity(s, "soft", 100, "And again", 25)
+    assert d1 == 3.7 and 0 < d3 < d2 < d1 and s["last_event"]["weight"] == 0.25
+    assert "×0.5" in s["log"][-2]["text"] and "0.25× weight" in S.why_text(s["last_event"])
+    assert S.apply_activity(s, "fin", 100, "Other area", 25) == 3.7       # other areas still count in full
     S.close_day(s)
-    assert S.counts_today(s, "soft") and S.apply_activity(s, "soft", 100, "Next day", 25) > 0
+    assert S.counts_today(s, "soft") and S.apply_activity(s, "soft", 100, "Next day", 25) > d2
+
+
+def test_daily_game_counts_in_full_without_using_the_daily_task():
+    s = S.new_learner("A", AREAS, "standard")
+    p = S.apply_activity(s, "fin", 100, "Daily game", 30, daily_slot=False)
+    assert p > 0 and S.counts_today(s, "fin")
+    assert S.apply_activity(s, "fin", 100, "Quiz", 25) > S.apply_activity(s, "fin", 100, "Quiz again", 25) > 0
+
+
+def test_mastery_moves_an_area_up_a_level():
+    s = S.new_learner("A", AREAS, "standard")
+    s["history"][-1]["s"]["soft"] = 94.8
+    S.apply_activity(s, "soft", 100, "Quiz", 25)
+    assert S.level(s, "soft") == 2 and S.score(s, "soft") == S.LEVEL_START
+    assert s["mastered"]["soft"][0]["level"] == 1 and "mastered" in S.why_text(s["last_event"])
+    assert S.rating(s, "soft") == 100 and S.ratings(s)["comm"] == 50
+    s["history"][-1]["s"]["soft"] = 30
+    assert S.rating(s, "soft") == 80
+
+
+def test_score_message_explains_the_change():
+    s = S.new_learner("A", AREAS, "standard")
+    S.apply_activity(s, "comm", 20, "Weak answer", 25)
+    assert s["last_event"]["delta"] < 0 and "dropped" in S.why_text(s["last_event"])
+
+
+
+
+class _RepeatingLLM:
+    """Always returns the same lesson, to test the no-repeat check."""
+    can_search = False
+
+    def __init__(self, title="Bottom line up front"):
+        self.calls, self.title = [], title
+
+    def json(self, prompt, **k):
+        self.calls.append(prompt)
+        import copy
+        from polymath.content import SAMPLE_PLANS
+        p = copy.deepcopy(SAMPLE_PLANS["comm"])
+        p["reading"]["title"] = self.title
+        p.pop("starter", None)
+        return p
+
+
+def test_coaches_see_the_lesson_history_and_the_skill_plan():
+    from polymath import lessons
+    s = S.new_learner("A", AREAS, "standard")
+    pr = agents.plan_prompt(s, "comm")
+    assert "Bottom line first → Structure → Audience" in pr and "lesson 1 of 4 on \"Bottom line first\"" in pr
+    assert "- none yet" in pr
+    for i in range(4):
+        lessons.record(s, "comm", {"reading": {"title": f"Lesson {i}", "summary": "idea"}, "skill": "x"}, S.day(s))
+    assert lessons.skill_for(s, "comm")["skill"] == "Structure"
+    assert "- Day 1: Lesson 3: idea" in agents.plan_prompt(s, "comm") and "Do not reteach" in agents.plan_prompt(s, "comm")
+
+
+def test_a_repeated_lesson_is_regenerated_then_labelled_review():
+    from polymath import lessons
+    s = S.new_learner("A", AREAS, "standard")
+    lessons.record(s, "comm", {"reading": {"title": "Lead with your conclusion",
+                                           "summary": "Lead with the conclusion and the ask."}}, S.day(s))
+    llm = _RepeatingLLM("Lead with the conclusion")
+    plan = agents.generate_plan(llm, s, "comm")
+    assert len(llm.calls) == 3                                     # asked twice more, naming the repeat
+    assert "repeats an earlier lesson" in llm.calls[1]
+    assert plan["review"] and plan["review_of"] == "Lead with your conclusion"
+    fresh = agents.generate_plan(_RepeatingLLM("Structure with headings"), s, "comm")
+    assert not fresh["review"] and fresh["skill"] and fresh["skill_pos"] == "2 of 4"   # one lesson already taught
+
+
+def test_set_plan_records_the_lesson_but_not_starter_tasks():
+    s = S.new_learner("A", AREAS, "standard")
+    S.set_plan(s, "comm", S.starter_plan(s, "comm"))
+    assert not s["lessons"].get("comm")
+    S.set_plan(s, "comm", {"reading": {"title": "T", "summary": "Idea"}, "skill": "Structure"})
+    assert s["lessons"]["comm"][-1]["title"] == "T" and s["plan_day"]["comm"] == 1
+
+
+def test_older_saves_get_a_lesson_history_from_past_plans():
+    s = S.new_learner("A", AREAS, "standard")
+    s.pop("lessons")
+    s["plan_history"]["fin"] = [{"day": 3, "plan": {"reading": {"title": "Old lesson", "summary": "x"}}}]
+    s = S.ensure_shape(s)
+    assert s["lessons"]["fin"][0]["title"] == "Old lesson"
+
+
+def test_quizzes_rarely_give_the_answer_away_by_length():
+    from polymath.content import SAMPLE_PLANS
+    from polymath.placement import PLACEMENT
+    qs = [q for p in SAMPLE_PLANS.values() for q in p.get("quiz", [])] + PLACEMENT
+    assert agents.longest_answer_rate(qs) <= 0.3
+    for p in SAMPLE_PLANS.values():
+        if p.get("quiz"):
+            assert any(q.get("type") == "application" for q in p["quiz"])
+    q = {"q": "x", "options": ["short", "tiny", "a much longer right answer here", "small"], "answer": 2}
+    assert agents.answer_is_longest(q)
+    mixed = agents.shuffle_options(q)
+    assert mixed["options"][mixed["answer"]] == "a much longer right answer here"

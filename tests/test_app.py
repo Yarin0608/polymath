@@ -87,6 +87,19 @@ def run(at, timeout=30):
     return at
 
 
+def settle(at):
+    """Wait for the background plan builder, then rerun so finished plans are merged and shown."""
+    from polymath import builder
+    assert builder.wait_all(15)
+    return run(at)
+
+
+def open_step(at, k):
+    """Open one step of the Today checklist (only the open step's card is drawn)."""
+    at.session_state["open_step"] = k
+    return run(at)
+
+
 def new_app(skip_onboarding=True):
     """The app as a returning visitor sees it (demo learner), or as a first-time visitor (area picker)."""
     at = AppTest.from_file("../app.py", default_timeout=30)
@@ -116,7 +129,7 @@ def test_demo_mode_renders_all_tabs(monkeypatch):
 def test_demo_quiz_and_close_day(monkeypatch):
     for _v in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "POLYMATH_API_KEY"):
         monkeypatch.delenv(_v, raising=False)
-    at = run(new_app())
+    at = open_step(run(new_app()), "fin")
     radios = [r for r in at.radio if r.key and r.key.startswith("q-fin-")]
     assert len(radios) == 3
     for r, ans in zip(radios, [0, 1, 1]):
@@ -142,12 +155,13 @@ def test_live_paths_with_fake_llm(monkeypatch):
     assert L["adjustments"]["comm"]["applied"] is False
     # Next plans must apply them
     [b for b in at.button if b.label == "Generate today's plan with agents"][0].click()
-    run(at)
+    settle(run(at))
     L = at.session_state["learner"]
     assert L["plans"]["fin"]["reading"]["title"].startswith("Agent-written")
     assert L["adjustments"]["fin"]["applied"] is True
     assert len(L["plan_history"]["fin"]) == 1
     # Graded writing
+    open_step(at, "comm")
     ta = [t for t in at.text_area if t.key and t.key.startswith("t-comm-")][0]
     ta.set_value("Cash flow shows the money a company actually keeps. Profit can include sales not yet paid. "
                  "So cash tells you whether bills can be paid.")
@@ -390,13 +404,14 @@ def test_live_tasks_follow_the_chosen_topics(monkeypatch):
         click(at, f"bub-ob-{a}-{TOPICS['lead'].index('Negotiation') if a == 'lead' else 0}")
         click(at, "ob-next")
     finish_setup(at)  # live, so there is no key screen
+    settle(at)        # the coaches build Day 1 in the background
     L = at.session_state["learner"]
     assert L["plans"]["comm"]["topic"] == "Japanese" and L["plans"]["lead"]["topic"] in ("Negotiation", "Giving feedback")
     assert L["plans"]["lead"]["kind"] == "lead" and "phys" not in L["plans"]
     assert any("Today's topic: Japanese" in p for p in fake.calls)
     assert L["topic_counts"]["comm"] == {"Japanese": 1}
-    md = " ".join(m.value for m in at.markdown)
-    assert "Topic · Japanese" in md and f"Topic · {L['plans']['lead']['topic']}" in md
+    assert "Topic · Japanese" in " ".join(m.value for m in open_step(at, "comm").markdown)
+    assert f"Topic · {L['plans']['lead']['topic']}" in " ".join(m.value for m in open_step(at, "lead").markdown)
 
 
 def test_login_screen_when_google_is_set_up(monkeypatch):
@@ -612,7 +627,7 @@ def test_new_plans_come_with_articles_for_the_learners_level(monkeypatch):
     monkeypatch.setattr(agents, "link_status", lambda url, timeout=4.0: 404 if url.endswith("404") else 200)
     at = run(new_app())
     [b for b in at.button if b.label == "Generate today's plan with agents"][0].click()
-    run(at)
+    settle(run(at))
     L = at.session_state["learner"]
     searches = [c for c in fake.calls if "picked for them" in c]
     assert len(searches) == len(L["selected"])
@@ -665,3 +680,48 @@ def test_placement_test_sets_starting_scores(monkeypatch):
     finish_setup(at)
     L = at.session_state["learner"]
     assert L["history"][0]["s"] == {a: float(v) for a, v in start.items()}
+
+
+
+def test_today_is_a_checklist_with_one_step_open(monkeypatch):
+    no_keys(monkeypatch)
+    at = run(new_app())
+    steps = [b for b in at.button if b.key and b.key.startswith("step-")]
+    assert [b.key for b in steps] == ["step-comm", "step-soft", "step-lead", "step-fin", "step-crea", "step-game"]
+    assert any("0 of 6 done" in m.value for m in at.markdown)
+    assert len([e for e in at.expander if e.label.startswith("Read ·")]) == 1      # only the open card is drawn
+    [b for b in at.button if b.key == "step-fin"][0].click()
+    run(at)
+    assert [r for r in at.radio if r.key and r.key.startswith("q-fin-")] and not [r for r in at.radio if r.key and r.key.startswith("l-")]
+    [b for b in at.button if b.key == "step-fin"][0].click()            # tapping the open step folds it
+    run(at)
+    assert not [r for r in at.radio if r.key and r.key.startswith("q-fin-")]
+
+
+def test_closing_a_day_builds_the_next_day_in_the_background(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(polymath.llm, "make_llm", lambda *a, **k: FakeLLM())
+    at = run(new_app())
+    old_title = at.session_state["learner"]["plans"]["fin"]["reading"]["title"]
+    [b for b in at.button if b.label.startswith("Close out Day")][0].click()
+    run(at)
+    L = at.session_state["learner"]
+    assert S.day(L) == 32
+    settle(at)
+    L = at.session_state["learner"]
+    assert all(L["plan_day"][a] == 32 for a in L["selected"])
+    assert L["plans"]["fin"]["reading"]["title"] != old_title
+    assert any("1 of 6 done" in m.value or "0 of 6 done" in m.value for m in at.markdown)
+
+
+def test_score_message_after_a_task(monkeypatch):
+    no_keys(monkeypatch)
+    at = open_step(run(new_app()), "fin")
+    for r, ans in zip([r for r in at.radio if r.key and r.key.startswith("q-fin-")],
+                      [q["answer"] for q in at.session_state["learner"]["plans"]["fin"]["quiz"]]):
+        r.set_value(ans)
+    [b for b in at.button if b.label == "Check answers"][0].click()
+    run(at)
+    toasts = [t.value for t in at.toast]
+    assert any("**Reasoning**" in t and ":green[" in t and "expected" in t for t in toasts)
+    assert [b for b in at.button if b.key == "next-fin"]

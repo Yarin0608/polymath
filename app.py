@@ -3,6 +3,7 @@
 Run locally:  streamlit run app.py
 """
 
+import copy
 import hashlib
 import html
 import json
@@ -35,7 +36,7 @@ def _drop_changed_modules():
 
 _drop_changed_modules()
 
-from polymath import agents, auth, store, vault  # noqa: E402
+from polymath import agents, auth, builder, lessons, store, vault  # noqa: E402
 from polymath import state as S  # noqa: E402
 from polymath.areas import (AREA, AREAS, COMPARE_AREAS, CUSTOM_COLORS, CUSTOM_KINDS, DEFAULT_WEIGHT, MAX_OWN_TOPICS, TOPICS,
                             next_weight, INTENSITY, MAX_CUSTOM, MIN_AREAS, MIN_CORE, all_keys, area_map,
@@ -120,6 +121,20 @@ st.markdown(
 .pm-hero h1 {font-size: 40px; margin: 10px 0 6px; padding: 0;}
 .pm-hero p {color: var(--pm-muted); font-size: 17px; max-width: 34ch; margin: 0 auto;}
 .pm-memo {border-left:3px solid var(--c); background:var(--pm-soft); border-radius:0 8px 8px 0; padding:7px 11px; margin:6px 0; font-size:14px;}
+/* Today: one row per step */
+[class*="st-key-step-"] button {justify-content:flex-start; text-align:left; min-height:48px; padding:8px 14px;}
+[class*="st-key-step-"] button div, [class*="st-key-step-"] button p {text-align:left; justify-content:flex-start;}
+/* actions sit above the stats on phones and in the Today tab on wider screens */
+.st-key-pm-act-mob {display:none;}
+.st-key-pm-stats {gap: 10px 22px; justify-content:flex-end;}
+.st-key-pm-stats {flex-wrap: nowrap;}
+.st-key-pm-stats > div {flex: 1 1 0 !important; min-width: 0; width: auto !important;}
+@media (max-width: 640px) {
+  .st-key-pm-act-mob {display:block;}
+  .st-key-pm-act-desk {display:none;}
+  .st-key-pm-stats {display:grid !important; grid-template-columns: 1fr 1fr; gap: 4px 14px;}
+  .st-key-pm-stats [data-testid="stMetricValue"] {font-size: 1.5rem;}
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -227,9 +242,43 @@ def flash(msg, kind="info"):
 
 
 def show_flash():
+    pop = ss.pop("score_pop", None)
+    if pop:
+        d = pop["delta"]
+        color = "green" if d > 0 else "red" if d < 0 else "gray"
+        st.toast(f"**{pop['name']}** :{color}[**{'+' if d > 0 else ''}{d:.1f}**] → {pop['new']:.1f}  \n{pop['why']}",
+                 icon="📈" if d > 0 else "📉" if d < 0 else "➖", duration="long")
     for kind, msg in ss.pop("flash", []):
         icon = {"ok": "✅", "warn": "⚠️", "info": "ℹ️"}.get(kind, "ℹ️")
         st.toast(msg, icon=icon)
+
+
+def score_pop(a):
+    """Queue the score message for the last graded task in area a."""
+    ev = L.get("last_event") or {}
+    if ev.get("area") == a:
+        ss["score_pop"] = {"name": A[a]["name"], "delta": ev["delta"], "new": ev["new"], "why": S.why_text(ev)}
+
+
+def delta_html(d):
+    color = "#1D8556" if d > 0 else "#B8382E" if d < 0 else MUTED
+    return f"<b style='color:{color}'>{'+' if d > 0 else ''}{d:.1f}</b>"
+
+
+MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)")
+BARE_URL_RE = re.compile(r"(?<![\"'=>])(https?://[^\s<)]+)")
+
+
+def rich(text):
+    """Escape text for HTML but turn Markdown links and bare URLs into real links."""
+    out, last = [], 0
+    for m in MD_LINK_RE.finditer(text or ""):
+        out.append(esc(text[last:m.start()]))
+        out.append(f"<a href='{esc(m.group(2))}' target='_blank' rel='noopener'>{esc(m.group(1))}</a>")
+        last = m.end()
+    out.append(esc((text or "")[last:]))
+    return BARE_URL_RE.sub(lambda m: f"<a href='{m.group(1)}' target='_blank' rel='noopener'>{m.group(1)}</a>",
+                           "".join(out))
 
 
 def _secrets_section(name):
@@ -363,6 +412,23 @@ if "_ob_key" in ss:  # a key entered during first-run setup and not saved to an 
         ss.model_name, ss._model_for = _rec["model"], _rec["provider"]
 llm = get_llm()
 LIVE = llm is not None
+
+
+# ------------------------------------------------------------------ building plans in the background
+
+def build_key():
+    """Jobs are kept per account, so a reload finds a running build again; guests get one per browser session."""
+    return f"acct:{account_id()}" if signed_in() else ss.setdefault("_build_key", "sess:" + os.urandom(8).hex())
+
+
+def start_build(areas, learner=None):
+    learner = learner or L
+    builder.start(build_key(), llm, learner, list(areas), {a: area_map(learner)[a]["agent"] for a in areas})
+
+
+def plan_is_stale(a):
+    """A plan made for an earlier day. Learners saved before plans were dated count as current."""
+    return L.get("plan_day", {}).get(a, S.day(L)) < S.day(L)
 
 
 # ------------------------------------------------------------------ sidebar
@@ -541,36 +607,6 @@ with st.sidebar:
 
 
 # ------------------------------------------------------------------ first run: choose areas
-
-def plan_areas(learner, keys):
-    """Run the area agents at the same time (each plans, then searches for reading). Returns {area: plan or error}."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    def one(k):
-        try:
-            return agents.generate_plan(llm, learner, k)
-        except Exception as e:  # reported per area by the caller
-            return e
-
-    with ThreadPoolExecutor(max_workers=min(3, len(keys)) or 1) as pool:
-        return dict(zip(keys, pool.map(one, keys)))
-
-
-def prime_plans(learner, keys):
-    """Ask the agents for real tasks in areas the learner just added; starter tasks stay if that fails."""
-    if not LIVE or not keys:
-        return
-    A_ = area_map(learner)
-    with st.status("Your coaches are writing today's tasks and picking articles for your level…",
-                   expanded=False) as status:
-        for k, new in plan_areas(learner, keys).items():
-            if isinstance(new, LLMError):
-                st.error(str(new))
-            elif isinstance(new, dict):
-                S.set_plan(learner, k, new)
-                learner["plan_history"][k] = []  # the starter tasks aren't worth a before/after
-        status.update(label="Today's tasks are ready.", state="complete")
-
 
 def add_area_form(form_key, taken_extra=(), with_rating=False):
     """Name, goal and format for an area the learner adds. Returns the cleaned draft or None."""
@@ -975,7 +1011,9 @@ def ob_ready():
     if st.button("Start today's training", key="ob-next", type="primary", width="stretch"):
         learner = S.new_learner(name if name != "there" else "Learner", AREAS, o["intensity"] or "standard",
                                 o.get("start") or {}, topics=o["topics"], own_topics=o["own"])
-        prime_plans(learner, list(AREAS))
+        if LIVE:
+            learner["plan_day"] = {a: 0 for a in AREAS}    # starter tasks: the coaches replace them in the background
+            start_build(list(AREAS), learner)
         ss.learner = learner
         ss.timers = {}
         ss.onboarding = False
@@ -1011,12 +1049,39 @@ if ss.get("onboarding"):
 
 # ------------------------------------------------------------------ header
 
+def today_actions(where):
+    """Generate and close-day buttons. Drawn twice (top of the page on phones, Today tab on wider screens);
+    CSS shows one copy depending on the width."""
+    job = builder.get(build_key())
+    busy = bool(job and not job.done)
+    c1, c2 = st.columns([1.4, 1])
+    if c1.button("Generate today's plan with agents", key=f"gen-{where}", type="primary",
+                 disabled=not LIVE or busy, width="stretch",
+                 help=("Building…" if busy else None) if LIVE else "Paste an API key in the sidebar to run the agents"):
+        start_build(L["selected"])
+        st.rerun()
+    if c2.button(f"Close out Day {S.day(L)}", key=f"close-{where}", width="stretch", disabled=busy):
+        did = S.close_day(L)
+        ss.timers = {}
+        ss.pop("open_step", None)
+        if LIVE:
+            start_build(L["selected"])          # tomorrow's coaches start at once, in the background
+        else:
+            for a in L["selected"]:              # no key: fresh copies of the starter tasks
+                S.set_plan(L, a, copy.deepcopy(S.starter_plan(L, a)))
+        persist()
+        streak = f"{L['streak']} day{'s' if L['streak'] != 1 else ''}"
+        flash(f"Day {S.day(L) - 1} closed. Streak: {streak}." if did
+              else f"Day {S.day(L) - 1} closed with no activity, so the streak reset.", "ok" if did else "warn")
+        st.rerun()
+
+
 show_flash()
-TI = describe(S.today(L)["s"], CORE_SEL, L["history"]) if HAS_TYPE else None
+TI = describe(S.ratings(L), CORE_SEL, L["history"]) if HAS_TYPE else None
 I = INTENSITY[L["intensity"]]
 
-h1, h2, h3, h4, h5 = st.columns([2.6, 0.8, 0.9, 1, 1.5])
-with h1:
+hn, hs = st.columns([1.25, 2], vertical_alignment="center")
+with hn:
     st.markdown(f"## Hello, {esc(L['name'])}")
     if TI:
         fam_c = TI["family"]["color"]
@@ -1025,15 +1090,20 @@ with h1:
     else:
         chip = "<span class='pm-chip'>No type yet</span>"
     st.markdown(f"{chip} <span class='pm-chip'>{'Agents live' if LIVE else 'Demo mode'}</span>", unsafe_allow_html=True)
-h2.metric("Day", S.day(L))
-h3.metric("Day streak", L["streak"])
-h4.metric("Total XP", f"{L['xp']:,}")
-with h5:
-    st.metric("XP today", f"{L['xp_today']} / {I['goal']}")
-    st.progress(min(1.0, L["xp_today"] / I["goal"]))
+    with st.container(key="pm-act-mob"):
+        today_actions("mob")
+with hs:
+    with st.container(horizontal=True, key="pm-stats"):
+        st.metric("Day", S.day(L))
+        st.metric("Day streak", L["streak"])
+        st.metric("Total XP", f"{L['xp']:,}")
+        with st.container(key="pm-xp"):
+            st.metric(f"XP today · goal {I['goal']}", f"{L['xp_today']:,}")
+            st.progress(min(1.0, L["xp_today"] / I["goal"]))
 
 tab_today, tab_compare, tab_progress, tab_type, tab_council, tab_setup = st.tabs(
-    ["Today", "Compare", "Progress", "Your type", "Council", "Setup"])
+    [":material/today: Today", ":material/compare_arrows: Compare", ":material/insights: Progress",
+     ":material/category: Your type", ":material/groups: Council", ":material/settings: Setup"])
 
 
 # ------------------------------------------------------------------ Today
@@ -1042,19 +1112,22 @@ def card_header(a):
     d = A[a]
     d7 = round1(S.score(L, a) - S.days_ago(L, a, 7))
     cls = "pm-up" if d7 > 0 else "pm-down" if d7 < 0 else ""
+    lvl = S.level(L, a)
+    lvl_chip = f" <span class='pm-chip' style='color:{d['color']};border-color:{d['color']}'>Level {lvl}</span>" if lvl > 1 else ""
     st.markdown(
         f"<div class='pm-head' style='--c:{d['color']}'><div><div class='pm-agent'>{esc(d['agent'])}</div>"
-        f"<div class='pm-area'>{esc(d['name'])}</div></div><div class='pm-score'>{S.score(L, a):.1f}<br>"
+        f"<div class='pm-area'>{esc(d['name'])}{lvl_chip}</div></div><div class='pm-score'>{S.score(L, a):.1f}<br>"
         f"<span class='pm-chip {cls}'>{sign(d7)} in 7 days</span></div></div>", unsafe_allow_html=True)
 
 
 def finish(a, delta, result):
-    if not L.get("last_counted", True):
-        result = {**result, "detail": result.get("detail", "").split(" · ")[0] + " · XP only"}
+    ev = L.get("last_event") or {}
+    if ev.get("weight", 1) < 1:
+        result = {**result, "detail": result.get("detail", "") + f" · extra practice ×{ev['weight']:g}"}
+    result["delta"] = delta
     S.done(L, a)["ex"] = result
     persist()
-    flash(f"{A[a]['name']}: {sign(delta)}, now {S.score(L, a):.1f}" if L.get("last_counted", True) else
-          f"{A[a]['name']}: score already updated today, so this task earns XP only.", "ok")
+    score_pop(a)
     st.rerun()
 
 
@@ -1258,45 +1331,52 @@ def coach_chat(a, fkey):
 
 
 def reading_block(a, plan, dn, fkey):
-    """The note, a longer explanation, the takeaway and links to read further."""
+    """The note, a longer explanation, the takeaway and links to read further, folded behind one line."""
     d, r = A[a], plan["reading"]
-    paras = "".join(f"<p style='margin:10px 0 0'>{esc(p_)}</p>"
-                    for p_ in re.split(r"\n\s*\n", r.get("body", "")) if p_.strip())
-    st.markdown(f"<div class='pm-label'>Read · {3 if paras else 1} min{' · done' if dn['read'] else ''}</div>"
-                f"<b>{esc(r['title'])}</b><br>{esc(r['summary'])}{paras}"
-                f"<div class='pm-take' style='--c:{d['color']}'>{esc(r['takeaway'])}</div>", unsafe_allow_html=True)
-    links = r.get("links") or []
-    items = ""
-    for x in links:
-        meta = " · ".join(filter(None, [x["source"], (x.get("level") or "").capitalize(),
-                                        f"~{x['minutes']} min" if x.get("minutes") else ""]))
-        items += (f"<li style='margin-bottom:6px'><a href='{esc(x['url'])}' target='_blank' rel='noopener'>"
-                  f"{esc(x['title'])}</a> <span style='color:{MUTED}'>· {esc(meta)}</span>"
-                  + (f"<br><span style='color:{MUTED};font-size:0.9em'>{esc(x['why'])}</span>" if x.get("why") else "")
-                  + "</li>")
-    if not links:
-        items = (f"<li><a href='{esc(agents.search_link(r['title'], plan.get('topic')))}' target='_blank' "
-                 f"rel='noopener'>Search the web for “{esc(r['title'])}”</a></li>")
-    label = (f"Picked for you · {agents.level_for(S.score(L, a))} level" if r.get("searched") else "Read further")
-    st.markdown(f"<div class='pm-label' style='margin-top:12px'>{label}</div>"
-                f"<ul style='margin:4px 0 0;padding-left:18px'>{items}</ul>", unsafe_allow_html=True)
-    if LIVE and getattr(llm, "can_search", False) and not r.get("searched"):
-        if st.button("Find articles for my level", key=f"articles-{fkey}", icon=":material/travel_explore:",
-                     type="tertiary", help="The agent searches the web and picks articles that fit your level and "
-                                           "intensity. New plans do this automatically. Billed to your key."):
-            with st.spinner(f"The {d['agent']} is searching and reading articles…"):
-                try:
-                    found = agents.find_articles(llm, L, a)
-                except Exception as e:
-                    llm_error(e)
-                    return
-            if found:
-                r["links"] = found
-                r["searched"] = True
+    mins = 3 if r.get("body") else 1
+    with st.expander(f"Read · {mins} min · {r['title']}" + (" · ✓ read" if dn["read"] else ""), expanded=False):
+        paras = "".join(f"<p style='margin:10px 0 0'>{rich(p_)}</p>"
+                        for p_ in re.split(r"\n\s*\n", r.get("body", "")) if p_.strip())
+        st.markdown(f"<b>{esc(r['title'])}</b><br>{rich(r['summary'])}{paras}"
+                    f"<div class='pm-take' style='--c:{d['color']}'>{rich(r['takeaway'])}</div>", unsafe_allow_html=True)
+        links = r.get("links") or []
+        items = ""
+        for x in links:
+            meta = " · ".join(filter(None, [x["source"], (x.get("level") or "").capitalize(),
+                                            f"~{x['minutes']} min" if x.get("minutes") else ""]))
+            items += (f"<li style='margin-bottom:6px'><a href='{esc(x['url'])}' target='_blank' rel='noopener'>"
+                      f"{esc(x['title'])}</a> <span style='color:{MUTED}'>· {esc(meta)}</span>"
+                      + (f"<br><span style='color:{MUTED};font-size:0.9em'>{esc(x['why'])}</span>" if x.get("why") else "")
+                      + "</li>")
+        if not links:
+            items = (f"<li><a href='{esc(agents.search_link(r['title'], plan.get('topic')))}' target='_blank' "
+                     f"rel='noopener'>Search the web for “{esc(r['title'])}”</a></li>")
+        label = (f"Picked for you · {agents.level_for(S.score(L, a))} level" if r.get("searched") else "Read further")
+        st.markdown(f"<div class='pm-label' style='margin-top:12px'>{label}</div>"
+                    f"<ul style='margin:4px 0 0;padding-left:18px'>{items}</ul>", unsafe_allow_html=True)
+        if LIVE and getattr(llm, "can_search", False) and not r.get("searched"):
+            if st.button("Find articles for my level", key=f"articles-{fkey}", icon=":material/travel_explore:",
+                         type="tertiary", help="The agent searches the web and picks articles that fit your level and "
+                                               "intensity. New plans do this automatically. Billed to your key."):
+                with st.spinner(f"The {d['agent']} is searching and reading articles…"):
+                    try:
+                        found = agents.find_articles(llm, L, a)
+                    except Exception as e:
+                        llm_error(e)
+                        return
+                if found:
+                    r["links"] = found
+                    r["searched"] = True
+                persist()
+                flash(f"The {d['agent']} picked {len(found)} articles for you." if found
+                      else "The search didn't find articles that could be opened. Try again later.",
+                      "ok" if found else "info")
+                st.rerun()
+        if not dn["read"] and st.button("Mark as read · +10 XP", key=f"read-{fkey}"):
+            dn["read"] = True
+            S.add_xp(L, 10)
+            L["log"].append({"day": S.day(L), "domain": a, "text": f"Read: {r['title']}"})
             persist()
-            flash(f"The {d['agent']} picked {len(found)} articles for you." if found
-                  else "The search didn't find articles that could be opened. Try again later.",
-                  "ok" if found else "info")
             st.rerun()
 
 
@@ -1307,33 +1387,35 @@ def area_card(a):
     fkey = f"{a}-{S.day(L)}-{len(L['plan_history'].get(a, []))}"
     with st.container(border=True):
         card_header(a)
+        chips = []
         if plan.get("topic"):
-            st.markdown(f"<span class='pm-chip' style='color:{d['color']};border-color:{d['color']}'>Topic · "
-                        f"{esc(plan['topic'])}</span>", unsafe_allow_html=True)
+            chips.append(f"Topic · {esc(plan['topic'])}")
+        if plan.get("review"):
+            chips.append("Review" + (f" · {esc(plan['review_of'])}" if plan.get("review_of") else ""))
+        elif plan.get("skill"):
+            chips.append(f"Skill · {esc(plan['skill'])}" + (f" · {plan['skill_pos']}" if plan.get("skill_pos") else ""))
+        if chips:
+            st.markdown(" ".join(f"<span class='pm-chip' style='color:{d['color']};border-color:{d['color']}'>{c}</span>"
+                                 for c in chips), unsafe_allow_html=True)
+            if plan.get("review"):
+                st.caption("A deliberate review: the idea comes back with a harder exercise that applies it.")
         elif S.topic_weights(L, a) and a in AREA:
             st.caption(f"Your topics: {esc(mix_text(S.topic_weights(L, a)))}. "
                        + ("New tasks from the agent follow this mix." if LIVE else "Add an AI key for tasks on these topics."))
         if plan.get("applied_adjustment"):
             st.info(f"**Council adjustment applied:** {plan['applied_adjustment']}", icon="🔁")
         adj = L["adjustments"].get(a)
-        if adj and not adj.get("applied"):
+        if adj and not adj.get("applied") and adj.setdefault("seen_day", S.day(L)) == S.day(L):
+            # shown on the day it is first seen, not every day until the next plan
             st.caption(f"🔁 The council asked for a change on Day {adj['day']}: “{adj['text']}”. "
                        "It applies to this agent's next plan.")
         if plan.get("starter") and not plan.get("pending"):
             st.caption(f"Starter tasks. {'Click New tasks from agent for' if LIVE else 'Paste an API key for'} "
                        f"tasks written for {d['name']}" + (f": {d['focus']}." if d.get("focus") else "."))
-        r = plan["reading"]
         reading_block(a, plan, dn, fkey)
-        if not dn["read"] and st.button("Mark as read · +10 XP", key=f"read-{fkey}"):
-            dn["read"] = True
-            S.add_xp(L, 10)
-            L["log"].append({"day": S.day(L), "domain": a, "text": f"Read: {r['title']}"})
-            persist()
-            st.rerun()
-        st.divider()
         if not dn.get("ex") and not S.counts_today(L, a):
-            st.caption("This area's score already moved today. This task is graded and earns XP, but the score "
-                       "only moves with the first graded task each day.")
+            st.caption(f"Extra practice: {d['name']}'s score already moved today, so this task counts at "
+                       f"{S.task_weight(L, a):g}× weight.")
         exercise(a, plan, dn, fkey)
         if dn.get("ex"):
             coach_chat(a, fkey)
@@ -1354,6 +1436,21 @@ def area_card(a):
                 st.rerun()
             else:
                 st.warning("The agent's plan couldn't be read. Today's tasks are unchanged.")
+
+
+def game_done():
+    return bool((L.get("puzzle") or {}).get("result"))
+
+
+def game_subtitle():
+    pz = L.get("puzzle") or {}
+    if pz.get("result"):
+        return f"done · {pz['result']['correct']}/4"
+    return "a quick matching game"
+
+
+def game_section():
+    puzzle_section()
 
 
 def puzzle_section():
@@ -1388,13 +1485,14 @@ def puzzle_section():
                     st.warning("Match all four terms first.")
                 else:
                     correct = sum(p == m for p, m in zip(picks, meanings))
-                    delta = S.apply_activity(L, a, correct / 4 * 100, f"Daily puzzle ({pz['title']}): {correct}/4", 10 + 5 * correct)
+                    delta = S.apply_activity(L, a, correct / 4 * 100, f"Daily puzzle ({pz['title']}): {correct}/4",
+                                             10 + 5 * correct, daily_slot=False)
                     pz["result"] = {"picks": picks, "correct": correct}
                     persist()
-                    flash(f"{d['name']}: {sign(delta)}, now {S.score(L, a):.1f}" if L.get("last_counted", True)
-                          else f"{d['name']}: score already updated today, so the puzzle earns XP only.", "ok")
+                    flash(f"{d['name']}: {sign(delta)}, now {S.score(L, a):.1f}", "ok")
                     st.rerun()
-        if LIVE and pz.get("source") == "sample" and st.button("New puzzle from agent", key=f"pz-new-{S.day(L)}"):
+        if LIVE and pz.get("source") == "sample" and not pz.get("result") and \
+                st.button("New puzzle from agent", key=f"pz-new-{S.day(L)}"):
             with st.spinner("Making a puzzle…"):
                 try:
                     new = agents.normalize_puzzle(llm.json(agents.puzzle_prompt(L, a), tier="fast", max_tokens=600))
@@ -1409,40 +1507,129 @@ def puzzle_section():
                 st.warning("The puzzle couldn't be read; keep the sample one.")
 
 
-with tab_today:
-    st.caption(f"{len(L['selected'])} agents · {I['label']} intensity · about {I['minutes']} minutes. "
-               "Each agent sets one reading and one exercise, and each exercise updates that area's score.")
-    b1, b2, _ = st.columns([1.4, 1, 2])
-    if b1.button("Generate today's plan with agents", type="primary", disabled=not LIVE, width="stretch",
-                 help=None if LIVE else "Paste an API key in the sidebar to run the agents"):
-        ok = 0
-        with st.status("Agents are planning and picking articles for your level…", expanded=True) as status:
-            errors = set()
-            for a, new in plan_areas(L, list(L["selected"])).items():
-                if isinstance(new, LLMError):
-                    if str(new) not in errors:
-                        st.error(str(new))
-                    errors.add(str(new))
-                elif isinstance(new, dict):
-                    S.set_plan(L, a, new)
-                    ok += 1
-                    st.write(f"{A[a]['agent']} ✓")
-            status.update(label=f"{ok} agent{'s' if ok != 1 else ''} set new tasks.", state="complete")
-        persist()
-        st.rerun()
-    if b2.button(f"Close out Day {S.day(L)}", width="stretch"):
-        did = S.close_day(L)
-        ss.timers = {}
-        persist()
-        flash(f"Day {S.day(L) - 1} closed. Streak: {L['streak']} days." if did
-              else f"Day {S.day(L) - 1} closed with no activity, so the streak reset.", "ok" if did else "warn")
-        st.rerun()
+BUILD_WORDS = {"waiting": "waiting to start", "planning": "writing today's tasks", "articles": "picking articles",
+               "ready": "ready", "failed": "couldn't build today's tasks"}
+STEP_ICON = {"done": "✓", "open": "●", "todo": "○", "busy": "◌", "failed": "!"}
 
-    cols = st.columns(2, gap="medium")
-    for i, a in enumerate(L["selected"]):
-        with cols[i % 2]:
-            area_card(a)
-    puzzle_section()
+
+@st.fragment(run_every=1.5)
+def build_watch():
+    """Live status while the coaches build the day. A finished plan triggers a full rerun so its card appears."""
+    job = builder.get(build_key())
+    if not job:
+        return
+    if job.pending_merge() or (job.done and ss.get("_build_done_seen") != job.started):
+        if job.done:
+            ss["_build_done_seen"] = job.started
+        st.rerun(scope="app")
+    ready = sum(v in ("ready", "failed") for v in job.status.values())
+    with st.container(border=True, key="pm-building"):
+        st.markdown(f"**Building Day {job.day}** · {ready} of {len(job.areas)} coaches ready")
+        st.progress(ready / max(1, len(job.areas)))
+        icons = {"waiting": "○", "planning": "✎", "articles": "🔎", "ready": "✓", "failed": "!"}
+        st.markdown("  \n".join(f"{icons[v]} {esc(job.names.get(a, a))}: {BUILD_WORDS[v]}"
+                                 for a, v in job.status.items()))
+
+
+def step_list():
+    return [{"key": a, "title": A[a]["name"], "agent": A[a]["agent"]} for a in L["selected"]] + \
+           [{"key": "game", "title": "Daily game", "agent": "Mini game"}]
+
+
+def step_state(k, job):
+    if k == "game":
+        return "done" if game_done() else "todo"
+    if plan_is_stale(k):
+        return "failed" if (job and job.status.get(k) == "failed") or not LIVE else "busy"
+    return "done" if S.done(L, k).get("ex") else "todo"
+
+
+def step_sub(step, state, job):
+    k = step["key"]
+    if state == "busy":
+        return f"{step['agent']} is {BUILD_WORDS[job.status.get(k, 'waiting') if job else 'waiting']}…"
+    if state == "failed":
+        return f"{step['agent']} {BUILD_WORDS['failed']}"
+    if k == "game":
+        return game_subtitle()
+    res = S.done(L, k).get("ex")
+    if res:
+        return "done · " + res.get("detail", "")
+    return f"{step['agent']} · {L['plans'][k]['reading']['title']}"
+
+
+def toggle_step(k):
+    ss.open_step = "__none__" if ss.get("open_step") == k else k
+
+
+def retry_area(k, job):
+    st.error((job.errors.get(k) if job else None) or "Today's tasks for this area aren't ready.", icon="⚠️")
+    if LIVE and st.button("Try again", key=f"retry-{k}", type="primary"):
+        with st.spinner(f"{A[k]['agent']} is planning…"):
+            try:
+                new = agents.generate_plan(llm, L, k)
+            except Exception as e:
+                llm_error(e)
+                new = None
+        if new:
+            S.set_plan(L, k, new)
+            persist()
+            st.rerun()
+        st.warning("The agent's plan couldn't be read. Try again in a moment.")
+
+
+with tab_today:
+    job = builder.get(build_key())
+    if job and job.day != S.day(L):
+        builder.forget(build_key())          # a build for another day is of no use now
+        job = None
+    if job:
+        if builder.merge(job, L):
+            persist()
+        if job.done and not job.pending_merge() and not job.errors:
+            builder.forget(build_key())      # failed builds stay so their cards can offer a retry
+    stale = [a for a in L["selected"] if plan_is_stale(a)]
+    if stale and LIVE and not job:
+        start_build(stale)                   # e.g. the server restarted while building
+        job = builder.get(build_key())
+
+    st.caption(f"{len(L['selected'])} coaches · {I['label']} intensity · about {I['minutes']} minutes. "
+               "One step at a time: each coach sets a reading and an exercise, then there's a daily game.")
+    with st.container(key="pm-act-desk"):
+        today_actions("desk")
+    if job and not job.done:
+        build_watch()
+
+    steps = step_list()
+    states = {x["key"]: step_state(x["key"], job) for x in steps}
+    n_done = sum(v == "done" for v in states.values())
+    st.markdown(f"<div class='pm-label'>Today's steps</div><b>{n_done} of {len(steps)} done</b>", unsafe_allow_html=True)
+    st.progress(n_done / len(steps))
+    open_k = ss.get("open_step")
+    if open_k != "__none__" and (open_k not in states or states[open_k] == "busy"):
+        open_k = next((k for k, v in states.items() if v in ("todo", "failed")), "__none__")
+    for i, step in enumerate(steps):
+        k = step["key"]
+        stt = states[k]
+        icon = STEP_ICON["open"] if k == open_k and stt == "todo" else STEP_ICON[stt]
+        st.button(f"{icon}  **{step['title']}** · {step_sub(step, stt, job)}", key=f"step-{k}", width="stretch",
+                  on_click=toggle_step, args=(k,), disabled=stt == "busy",
+                  type="primary" if k == open_k else "secondary")
+        if k != open_k:
+            continue
+        if k == "game":
+            game_section()
+        elif stt == "failed":
+            retry_area(k, job)
+        else:
+            area_card(k)
+        if states[k] == "done" or (k != "game" and S.done(L, k).get("ex")) or (k == "game" and game_done()):
+            nxt = next((x for x in steps[i + 1:] + steps[:i] if states[x["key"]] in ("todo", "failed")), None)
+            if nxt:
+                st.button(f"Next: {nxt['title']} →", key=f"next-{k}", type="primary",
+                          on_click=lambda n=nxt["key"]: ss.update(open_step=n))
+            else:
+                st.success("All of today's steps are done. Close out the day when you're ready.", icon="🎉")
 
 
 # ------------------------------------------------------------------ Progress

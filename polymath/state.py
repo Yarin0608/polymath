@@ -17,8 +17,9 @@ import random
 
 from .areas import (REMOVED_AREAS, AREAS, CUSTOM_COLORS, DEFAULT_TOPICS, DEFAULT_WEIGHT, INTENSITY, MAX_WEIGHT, TOPICS, all_keys,
                     clean_name, custom_key, make_custom_area, ordered, pick_topic)
+from . import lessons as lessons_mod
 from .content import DEMO_LOG, SAMPLE_PLANS, custom_sample_plan
-from .scoring import clamp, round1, update
+from .scoring import clamp, expected, round1, update
 
 VERSION = 4   # 4: Fitness removed
 START_SCORE = 50   # every area starts here: the middle of the 0-100 scale
@@ -38,6 +39,7 @@ def _base(name, selected, intensity):
         "topics": {a: {t: DEFAULT_WEIGHT for t in DEFAULT_TOPICS[a]} for a in AREAS},
         "own_topics": {a: [] for a in AREAS}, "topic_counts": {a: {} for a in AREAS},
         "topic_scores": {a: {} for a in AREAS},
+        "lessons": {},   # area: [{"title", "idea", "skill", "review", "day", "date"}], see lessons.py
         "demo": False,
     }
 
@@ -222,35 +224,105 @@ def add_xp(s, n):
     s["xp_today"] += n
 
 
+MASTERY = 95        # a score this high marks the area mastered and moves it up a level
+LEVEL_START = 50    # where the score restarts on the new, harder level
+EXTRA_WEIGHT = 0.5  # each extra graded task in an area on the same day counts half as much as the one before
+
+
+def level(s, a) -> int:
+    return (s.get("levels") or {}).get(a, 1)
+
+
+def rating(s, a, v=None) -> float:
+    """A level-adjusted score on the 0-100 scale used for comparisons: level k at score x is x + 50(k-1),
+    capped at 100. A mastered area therefore counts as 100 next to role models."""
+    v = score(s, a) if v is None else v
+    return min(100.0, v + (LEVEL_START * (level(s, a) - 1) if a in AREAS else 0))
+
+
+def ratings(s) -> dict:
+    return {a: rating(s, a, v) for a, v in today(s)["s"].items()}
+
+
+def scored_count(s, a) -> int:
+    t = s.get("scored_today") or {}
+    return t.get("counts", {}).get(a, 0) if t.get("day") == day(s) else 0
+
+
 def counts_today(s, a) -> bool:
-    """Only the first graded task in an area each day moves its score; later ones earn XP only."""
-    return (s.get("scored_day") or {}).get(a) != day(s)
+    """True if the next graded task in area a is the first today, so it counts in full."""
+    return scored_count(s, a) == 0
 
 
-def apply_activity(s, a, performance, text, xp):
-    """Score a finished exercise. performance is 0-100. Returns the score change (0 if the area's score
-    was already updated today; s["last_counted"] says which)."""
-    s["last_counted"] = counts_today(s, a)
-    if not s["last_counted"]:
-        s["log"].append({"day": day(s), "domain": a, "text": f"{text} (XP only: score already updated today)"})
-        add_xp(s, xp)
-        return 0.0
-    s.setdefault("scored_day", {})[a] = day(s)
+def task_weight(s, a) -> float:
+    return EXTRA_WEIGHT ** scored_count(s, a)
+
+
+def apply_activity(s, a, performance, text, xp, daily_slot=True):
+    """Score a finished exercise. performance is 0-100. Returns the score change.
+
+    The first graded task in an area each day counts in full; each extra one counts half as much as the one
+    before, so extra practice helps without letting regenerated tasks grind the score up. daily_slot=False is
+    for the daily game: it is one a day on its own, so it always counts in full and doesn't affect the others.
+    s["last_event"] keeps the details for the score message."""
+    weight = task_weight(s, a) if daily_slot else 1.0
+    if daily_slot:
+        t = s.get("scored_today") or {}
+        if t.get("day") != day(s):
+            t = {"day": day(s), "counts": {}}
+        t["counts"][a] = t["counts"].get(a, 0) + 1
+        s["scored_today"] = t
     offset = INTENSITY[s["intensity"]]["offset"]
     before = score(s, a)
-    new, delta = update(before, performance, offset)
+    new, delta = update(before, performance, offset, weight)
+    mastered = None
+    if a in AREAS and new >= MASTERY:
+        mastered = level(s, a)
+        s.setdefault("levels", {})[a] = mastered + 1
+        s.setdefault("mastered", {}).setdefault(a, []).append({"day": day(s), "level": mastered})
+        new = float(LEVEL_START)
     today(s)["s"][a] = new
     topic = (s["plans"].get(a) or {}).get("topic")
     if topic and a in AREAS:
         # A topic has its own score, starting from the area's score the first time it is practised.
         ts = s.setdefault("topic_scores", {}).setdefault(a, {}).setdefault(
             topic, {"score": before, "first": before, "sessions": 0, "last_day": day(s)})
-        ts["score"], _ = update(ts["score"], performance, offset)
+        ts["score"], _ = update(ts["score"], performance, offset, weight)
         ts["sessions"] += 1
         ts["last_day"] = day(s)
-    s["log"].append({"day": day(s), "domain": a, "text": f"{text} ({delta:+.1f})"})
+    note = f" ×{weight:g}" if weight < 1 else ""
+    s["log"].append({"day": day(s), "domain": a, "text": f"{text} ({delta:+.1f}{note})"})
+    if mastered:
+        s["log"].append({"day": day(s), "domain": a, "text": f"Mastered level {mastered}; now on level {mastered + 1}"})
     add_xp(s, xp)
+    s["last_event"] = {"area": a, "delta": delta, "before": before, "new": new, "performance": performance,
+                       "expected": round(expected(offset) * 100), "weight": weight, "mastered": mastered,
+                       "intensity": s["intensity"]}
     return delta
+
+
+def why_text(ev: dict) -> str:
+    """One line on why a score moved, for the message after a task."""
+    if ev.get("mastered"):
+        return (f"You reached {MASTERY}, so this area is mastered at level {ev['mastered']}. It moves to level "
+                f"{ev['mastered'] + 1}, with harder tasks, starting at {LEVEL_START}.")
+    perf, exp = round(ev["performance"]), ev["expected"]
+    base = (f"You scored {perf}% where {exp}% is expected at {ev['intensity']} intensity"
+            + (", so the score rose." if perf > exp else ", so the score dropped." if perf < exp else "."))
+    if ev["delta"] == 0 and perf != exp:
+        base = f"You scored {perf}% where {exp}% is expected, but the change is too small to show at this level."
+    if ev["weight"] < 1:
+        base += f" Extra practice today counts at {ev['weight']:g}× weight."
+    elif ev["delta"] > 0 and ev["before"] >= 80:
+        base += " Gains shrink near the top."
+    return base
+
+
+def starter_plan(s, a):
+    """The built-in sample tasks for an area, used when there is no AI key."""
+    if a in SAMPLE_PLANS:
+        return SAMPLE_PLANS[a]
+    return custom_sample_plan(s["custom_areas"][a])
 
 
 def set_plan(s, a, plan):
@@ -260,6 +332,8 @@ def set_plan(s, a, plan):
         s["plan_history"].setdefault(a, []).append({"day": day(s), "plan": old})
         s["plan_history"][a] = s["plan_history"][a][-10:]
     s["plans"][a] = plan
+    s.setdefault("plan_day", {})[a] = day(s)
+    lessons_mod.record(s, a, plan, day(s))
     if plan.get("topic"):
         counts = s.setdefault("topic_counts", {}).setdefault(a, {})
         counts[plan["topic"]] = counts.get(plan["topic"], 0) + 1
@@ -307,6 +381,8 @@ def drop_removed_areas(s):
 def ensure_shape(s):
     """Fill keys missing from older saved files and repair anything a hand-edited file could break."""
     drop_removed_areas(s)
+    if "lessons" not in s and s.get("history"):
+        lessons_mod.backfill(s)
     if "rated" not in s:
         s["rated"] = list(AREAS) + list(s.get("custom_areas") or {})  # files before version 3 rated every area
     base = _base(s.get("name", "Learner"), s.get("selected", AREAS[:3]), s.get("intensity", "standard"))

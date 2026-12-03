@@ -38,15 +38,16 @@ def expected(offset: float) -> float:
     return 1 / (1 + 10 ** (offset / SCALE))
 
 
-def update(score: float, performance: float, offset: float):
-    """New score after a task. performance is 0-100. Returns (new_score, delta).
+def update(score: float, performance: float, offset: float, weight: float = 1.0):
+    """New score after a task. performance is 0-100. weight scales the change (extra practice counts less).
+    Returns (new_score, delta).
 
     Gains shrink as the score nears 100 and losses shrink as it nears 0, by (100 - score) / 50 and
     score / 50: full size at 50, a fifth at 90. Perfect results keep raising the score, but ever more
     slowly, so 100 is practically out of reach and the trend levels off instead of hitting a ceiling."""
     raw = K * (performance / 100 - expected(offset))
     raw *= (100 - score) / 50 if raw > 0 else score / 50
-    delta = round1(raw)
+    delta = round1(raw * weight)
     return round1(clamp(score + delta, 0, 100)), delta
 
 
