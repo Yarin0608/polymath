@@ -769,3 +769,22 @@ def test_idea_round_rubric_has_four_parts_with_reasons():
     assert sum(w for *_, w in agents.AUT_RUBRIC) == 100
     off = agents.offline_aut({}, ["a boat anchor for a toy boat in the bath", "pin"])
     assert off["detail"] == [2, 0]
+
+
+
+class _Refusal(Exception):
+    def __init__(self, status, message, **meta):
+        self.status_code, self.body = status, {"error": {"code": status, "message": message, "metadata": meta}}
+
+
+def test_refusals_say_what_happened_and_never_show_the_key():
+    from polymath.llm import refused
+    budget = str(refused(_Refusal(403, "Budget limit exceeded (weekly limit).", limit_source="openrouter_key_limit"),
+                         "openrouter"))
+    assert "spending limit" in budget and "openrouter.ai/settings/keys" in budget and "weekly limit" in budget
+    assert "run out of credit" in str(refused(_Refusal(402, "Insufficient credits"), "openrouter"))
+    assert "guardrail" in str(refused(_Refusal(403, "Request blocked: prompt injection patterns detected")))
+    flagged = str(refused(_Refusal(403, "Input was flagged", reasons=["violence"])))
+    assert "guardrail" in flagged and "violence" in flagged
+    other = str(refused(_Refusal(403, "Key sk-or-v1-abcdef1234567890 is disabled"), "openrouter"))
+    assert "isn't allowed" in other and "abcdef1234567890" not in other

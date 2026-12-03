@@ -49,6 +49,42 @@ class LLMError(Exception):
 
 
 SYSTEM_JSON = "Reply with one JSON object only, no prose and no code fences."
+
+
+def provider_message(e) -> str:
+    """The provider's own explanation from an API error (e.g. OpenRouter's "Budget limit exceeded"), shortened.
+    Never contains the key: providers don't echo it, and anything key-like is masked anyway."""
+    import re
+    body = getattr(e, "body", None)
+    msg = ""
+    if isinstance(body, dict):
+        err = body.get("error") if isinstance(body.get("error"), dict) else body
+        msg = str(err.get("message") or "")
+        meta = err.get("metadata") if isinstance(err.get("metadata"), dict) else {}
+        if meta.get("reasons"):
+            msg += f" ({', '.join(map(str, meta['reasons']))[:120]})"
+    if not msg:
+        msg = str(getattr(e, "message", "") or "")
+    msg = re.sub(r"(sk-[A-Za-z0-9_-]{4})[A-Za-z0-9_-]+", r"\1…", " ".join(msg.split()))
+    return msg[:240]
+
+
+def refused(e, provider: str = "") -> "LLMError":
+    """Turn a 402/403 refusal into a message that says what happened and what to do."""
+    msg = provider_message(e)
+    low = msg.lower()
+    where = {"openrouter": "openrouter.ai/settings/keys", "openai": "platform.openai.com",
+             "anthropic": "console.anthropic.com"}.get(provider, "your provider's dashboard")
+    if getattr(e, "status_code", None) == 402 or "credit" in low:
+        return LLMError("auth", f"This key has run out of credit. Add credit at {where}, or use another key."
+                        + (f" ({msg})" if msg else ""))
+    if "budget" in low or "limit" in low:
+        return LLMError("auth", f"This key has reached its spending limit. Raise the limit or add credit at {where}, "
+                                f"or use another key. ({msg})")
+    if "moderation" in low or "flagged" in low or "guardrail" in low or "blocked" in low:
+        return LLMError("auth", f"The provider blocked this request with a content or account guardrail. ({msg})")
+    return LLMError("auth", "This API key isn't allowed to use that model or tool"
+                    + (f": {msg}" if msg else ". Check the key's permissions and model settings."))
 SYSTEM_RESEARCH = "When you have finished searching, reply with one JSON object only, no prose and no code fences."
 
 
@@ -93,11 +129,16 @@ class AnthropicLLM(BaseLLM):
         except a.AuthenticationError as e:
             raise LLMError("auth", "The API key was rejected. Check that it is correct and has credit.") from e
         except a.PermissionDeniedError as e:
-            raise LLMError("auth", "This API key isn't allowed to use the model or tool.") from e
+            raise refused(e, "anthropic") from e
         except a.NotFoundError as e:
             raise LLMError("model", f"Model not found: {kwargs.get('model')}.") from e
         except a.RateLimitError as e:
             raise LLMError("rate", "The API is rate-limiting this key. Wait a minute and try again.") from e
+        except a.APIStatusError as e:
+            if e.status_code == 402:
+                raise refused(e, "anthropic") from e
+            detail = provider_message(e)
+            raise LLMError("other", f"The API returned an error ({e.status_code})" + (f": {detail}" if detail else ".")) from e
         except a.APIError as e:
             raise LLMError("other", f"The API returned an error ({type(e).__name__}).") from e
 
@@ -157,7 +198,7 @@ class OpenAICompatLLM(BaseLLM):
         except o.AuthenticationError as e:
             raise LLMError("auth", "The API key was rejected. Check the key and the provider.") from e
         except o.PermissionDeniedError as e:
-            raise LLMError("auth", "This API key isn't allowed to use that model or tool.") from e
+            raise refused(e, self.provider) from e
         except o.NotFoundError as e:
             raise LLMError("model", f"Model not found: {kwargs.get('model')}. Check the model name.") from e
         except o.RateLimitError as e:
@@ -166,6 +207,11 @@ class OpenAICompatLLM(BaseLLM):
             raise LLMError("other", "Couldn't reach the API. Check the base URL.") from e
         except o.BadRequestError:
             raise
+        except o.APIStatusError as e:
+            if e.status_code == 402:
+                raise refused(e, self.provider) from e
+            detail = provider_message(e)
+            raise LLMError("other", f"The API returned an error ({e.status_code})" + (f": {detail}" if detail else ".")) from e
         except o.APIError as e:
             raise LLMError("other", f"The API returned an error ({type(e).__name__}).") from e
 
@@ -186,6 +232,18 @@ class OpenAICompatLLM(BaseLLM):
                 except o.BadRequestError as e2:
                     raise LLMError("other", "The API rejected the request (bad request).") from e2
             raise
+
+    def check(self) -> None:
+        """A tiny request: a key with little credit left can still pass, where a 4,000-token request would be refused."""
+        try:
+            self._wrap(self.client.chat.completions.create, model=self.models["fast"],
+                       messages=[{"role": "user", "content": "Reply with the word ok."}],
+                       **{self._token_param: 64})
+        except self._sdk.BadRequestError as e:
+            if "max_tokens" in str(e) or "max_completion_tokens" in str(e):
+                self._token_param = "max_completion_tokens" if self._token_param == "max_tokens" else "max_tokens"
+                return self.check()
+            raise LLMError("other", "The API rejected the request: " + (provider_message(e) or "bad request.")) from e
 
     def text(self, prompt, tier="main", system=None, max_tokens=1200):
         messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
