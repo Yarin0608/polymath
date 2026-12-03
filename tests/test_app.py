@@ -725,3 +725,33 @@ def test_score_message_after_a_task(monkeypatch):
     toasts = [t.value for t in at.toast]
     assert any("**Reasoning**" in t and ":green[" in t and "expected" in t for t in toasts)
     assert [b for b in at.button if b.key == "next-fin"]
+
+
+
+def test_daily_game_is_visual_and_counts_even_when_the_area_is_done(monkeypatch):
+    import streamlit_sortables
+    no_keys(monkeypatch)
+    at = open_step(run(new_app()), "game")
+    g = at.session_state["learner"]["game"]
+    md = " ".join(m.value for m in at.markdown) + " ".join(c.value for c in at.caption)
+    assert "counts in full even if" in md and g["day"] == 31
+    a = g["area"]
+    S.done(at.session_state["learner"], a)["ex"] = {"detail": "done"}        # the area's own task is already done
+    before = at.session_state["learner"]["history"][-1]["s"][a]
+    if g["type"] == "chart":
+        click(at, f"game-31-chart-pick-{g['options'].index(g['answer'])}")
+    else:
+        if g["type"] == "sort":
+            answer = [{"header": "Takeaways", "items": []}] + [
+                {"header": grp, "items": [t["text"] for t in g["tiles"] if t["answer"] == grp]} for grp in g["groups"]]
+        elif g["type"] == "order":
+            answer = g["steps"]
+        else:
+            answer = [{"header": "Labels", "items": []}] + [{"header": f"Box {i + 1}", "items": [x]}
+                                                           for i, x in enumerate(g["steps"])]
+        monkeypatch.setattr(streamlit_sortables, "sort_items", lambda *args, **k: answer)
+        run(at)
+        click(at, f"game-31-{g['type']}-check")
+    L = at.session_state["learner"]
+    assert L["game"]["result"]["performance"] == 100 and L["history"][-1]["s"][a] > before
+    assert any(":green[" in t.value for t in at.toast)

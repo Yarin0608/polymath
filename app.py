@@ -36,12 +36,14 @@ def _drop_changed_modules():
 
 _drop_changed_modules()
 
-from polymath import agents, auth, builder, lessons, store, vault  # noqa: E402
+import streamlit_sortables  # noqa: E402
+
+from polymath import agents, auth, builder, games, lessons, store, vault  # noqa: E402
 from polymath import state as S  # noqa: E402
 from polymath.areas import (AREA, AREAS, COMPARE_AREAS, CUSTOM_COLORS, CUSTOM_KINDS, DEFAULT_WEIGHT, MAX_OWN_TOPICS, TOPICS,
                             next_weight, INTENSITY, MAX_CUSTOM, MIN_AREAS, MIN_CORE, all_keys, area_map,
                             clean_name, core_of, name_taken, ordered)
-from polymath.content import SAMPLE_COUNCIL, SAMPLE_PUZZLES
+from polymath.content import SAMPLE_COUNCIL
 from polymath.featured import FEATURED_NAMES, featured_people, slug  # noqa: E402
 from polymath.placement import PLACEMENT, score_placement  # noqa: E402
 from polymath.llm import PROVIDERS, LLMError, MODEL_FAST, MODEL_MAIN, detect_provider, from_env, make_llm
@@ -1438,73 +1440,141 @@ def area_card(a):
                 st.warning("The agent's plan couldn't be read. Today's tasks are unchanged.")
 
 
+def current_game():
+    """Today's game, built once the day's readings are in. Rebuilt on a new day."""
+    g = L.get("game")
+    if g and g.get("day") == S.day(L):
+        return g
+    if any(plan_is_stale(a) for a in L["selected"]):
+        return None                       # wait for today's readings
+    g = games.build(L, S.day(L))
+    L["game"] = g
+    return g
+
+
 def game_done():
-    return bool((L.get("puzzle") or {}).get("result"))
+    return bool((current_game() or {}).get("result"))
 
 
 def game_subtitle():
-    pz = L.get("puzzle") or {}
-    if pz.get("result"):
-        return f"done · {pz['result']['correct']}/4"
-    return "a quick matching game"
+    g = current_game()
+    if not g:
+        return "built from today's readings once they're ready"
+    if g.get("result"):
+        r = g["result"]
+        return f"done · {r['right']}/{r['total']} · {A[g['area']]['name']} {sign(r['delta'])}"
+    return games.LABELS[g["type"]]
+
+
+def sortables_style():
+    p = PALETTE
+    return (f".sortable-component {{border: none; background: transparent; padding: 0; margin: 0;}}"
+            f".sortable-container {{background: {p['soft']}; border: 1px dashed {p['line']}; border-radius: 10px; "
+            f"min-height: 54px; margin: 4px 0; counter-reset: item;}}"
+            f".sortable-container-header {{color: {p['muted']}; font-size: 12px; font-weight: 600; "
+            f"letter-spacing: .04em; text-transform: uppercase; padding: 6px 10px 0;}}"
+            f".sortable-container-body {{padding: 4px 6px 8px; flex-wrap: wrap;}}"
+            f".sortable-item, .sortable-item:hover {{background: {p['card']}; color: {p['text']}; "
+            f"border: 1px solid {p['line']}; border-radius: 8px; font-size: 14px; line-height: 1.35; height: auto; "
+            f"white-space: normal; padding: 8px 10px; margin: 3px; cursor: grab;}}")
+
+
+def pattern_fig(pattern):
+    fig = go.Figure()
+    colors = [ACCENT, "#B8382E"]
+    for i, (name, ys) in enumerate(games.pattern_series(pattern)):
+        fig.add_trace(go.Scatter(y=ys, mode="lines", line=dict(color=colors[i % 2], width=3), hoverinfo="skip"))
+    fig.update_layout(height=120, margin=dict(l=4, r=4, t=4, b=4), showlegend=False,
+                      xaxis=dict(visible=False), yaxis=dict(visible=False),
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor=PALETTE["soft"])
+    return fig
+
+
+def label_diagram(n):
+    boxes = " -> ".join(f'"{i}"' for i in range(1, n + 1))
+    nodes = "".join(f'"{i}" [label="{i}"];' for i in range(1, n + 1))
+    return (f'digraph {{ rankdir=LR; bgcolor="transparent"; node [shape=box style="rounded,filled" width=0.9 '
+            f'height=0.6 fontname=Helvetica fontsize=18 color="{PALETTE["line"]}" fillcolor="{PALETTE["card"]}" '
+            f'fontcolor="{TEXT}"]; edge [color="{PALETTE["dash"]}"]; {nodes} {boxes}; }}')
+
+
+def grade_game(g, answer):
+    r = games.score(g, answer)
+    a = g["area"]
+    delta = S.apply_activity(L, a, r["performance"], f"Daily game ({games.LABELS[g['type']]}): {r['right']}/{r['total']}",
+                             games.xp_for(r["performance"]), daily_slot=False)
+    g["result"] = {**r, "delta": delta, "xp": games.xp_for(r["performance"])}
+    persist()
+    score_pop(a)
+    st.rerun()
 
 
 def game_section():
-    puzzle_section()
-
-
-def puzzle_section():
-    cands = [a for a in L["selected"] if a in SAMPLE_PUZZLES]
-    if not cands:
+    g = current_game()
+    if not g:
+        st.info("The game is built from today's readings, so it appears once the coaches finish building the day.",
+                icon="🧩")
         return
-    a = cands[S.day(L) % len(cands)]
-    pz = L.get("puzzle")
-    if not pz or pz.get("area") != a:
-        pz = {"area": a, **SAMPLE_PUZZLES[a], "result": None, "source": "sample"}
-        L["puzzle"] = pz
+    a = g["area"]
     d = A[a]
-    with st.container(border=True):
-        st.markdown(f"<div class='pm-head' style='--c:{d['color']}'><div><div class='pm-agent'>Mini game · daily puzzle · "
-                    f"{esc(d['agent'])}</div><div class='pm-area'>{esc(pz['title'])}</div></div></div>", unsafe_allow_html=True)
-        terms = [t for t, _ in pz["pairs"]]
-        meanings = [m for _, m in pz["pairs"]]
-        order = meanings[:]
-        random.Random(f"{S.day(L)}-{pz['title']}").shuffle(order)
-        res = pz.get("result")
+    with st.container(border=True, key="pm-game"):
+        st.markdown(f"<div class='pm-head' style='--c:{d['color']}'><div><div class='pm-agent'>Daily game · "
+                    f"{esc(games.LABELS[g['type']])}</div><div class='pm-area'>{esc(g['title'])}</div></div></div>",
+                    unsafe_allow_html=True)
+        res = g.get("result")
+        st.caption(f"Earns up to {games.MAX_XP} XP and moves {d['name']}'s score. It counts in full even if "
+                   f"{d['name']}'s task for today is done.")
         if res:
-            for t, m, got in zip(terms, meanings, res["picks"]):
-                st.markdown(f"{'✅' if got == m else '❌'} **{esc(t)}** — {esc(m)}")
-            st.caption(f"{res['correct']}/4 correct · counts toward {d['name']}.")
+            st.markdown(f"**{res['right']} of {res['total']} right** · +{res['xp']} XP · {d['name']} "
+                        f"{delta_html(res['delta'])}", unsafe_allow_html=True)
+            for m in res["marks"]:
+                st.markdown(f"{'✅' if m['ok'] else '❌'} {esc(m['text'])}"
+                            + ("" if m["ok"] else f" <span style='color:{MUTED}'>→ {esc(m['answer'])}</span>"),
+                            unsafe_allow_html=True)
+            if g["type"] == "chart":
+                st.caption(g["statement"])
             return
-        with st.form(f"puzzle-{S.day(L)}-{pz['title']}"):
+        st.write(g["prompt"])
+        key = f"game-{S.day(L)}-{g['type']}"
+        if g["type"] == "sort":
+            boxes = [{"header": "Takeaways", "items": [x["text"] for x in g["tiles"]]}] + \
+                    [{"header": name, "items": []} for name in g["groups"]]
+            got = streamlit_sortables.sort_items(boxes, multi_containers=True, direction="vertical",
+                                                 custom_style=sortables_style(), key=key) or boxes
+            placed = {b["header"]: b["items"] for b in got[1:]}
+            left = len(got[0]["items"])
+            if st.button("Check", key=f"{key}-check", type="primary", disabled=left > 0,
+                         help="Place every takeaway first" if left else None):
+                grade_game(g, placed)
+            if left:
+                st.caption(f"{left} left to place.")
+        elif g["type"] == "order":
+            got = streamlit_sortables.sort_items(g["shuffled"], direction="vertical", custom_style=sortables_style(),
+                                                 key=key) or g["shuffled"]
+            st.caption("Top is first.")
+            if st.button("Check", key=f"{key}-check", type="primary"):
+                grade_game(g, got)
+        elif g["type"] == "label":
+            st.graphviz_chart(label_diagram(len(g["steps"])), width="stretch")
+            boxes = [{"header": "Labels", "items": g["tiles"]}] + \
+                    [{"header": f"Box {i}", "items": []} for i in range(1, len(g["steps"]) + 1)]
+            got = streamlit_sortables.sort_items(boxes, multi_containers=True, direction="vertical",
+                                                 custom_style=sortables_style(), key=key) or boxes
+            placed = {b["header"].split()[-1]: b["items"] for b in got[1:]}
+            left = len(got[0]["items"])
+            if st.button("Check", key=f"{key}-check", type="primary", disabled=left > 0,
+                         help="Place every label first" if left else None):
+                grade_game(g, placed)
+        else:
+            st.markdown(f"> {esc(g['statement'])}")
             cols = st.columns(2)
-            picks = [cols[i % 2].selectbox(t, order, index=None, placeholder="Pick the meaning", key=f"pz-{S.day(L)}-{i}")
-                     for i, t in enumerate(terms)]
-            if st.form_submit_button("Check matches", type="primary"):
-                if None in picks:
-                    st.warning("Match all four terms first.")
-                else:
-                    correct = sum(p == m for p, m in zip(picks, meanings))
-                    delta = S.apply_activity(L, a, correct / 4 * 100, f"Daily puzzle ({pz['title']}): {correct}/4",
-                                             10 + 5 * correct, daily_slot=False)
-                    pz["result"] = {"picks": picks, "correct": correct}
-                    persist()
-                    flash(f"{d['name']}: {sign(delta)}, now {S.score(L, a):.1f}", "ok")
-                    st.rerun()
-        if LIVE and pz.get("source") == "sample" and not pz.get("result") and \
-                st.button("New puzzle from agent", key=f"pz-new-{S.day(L)}"):
-            with st.spinner("Making a puzzle…"):
-                try:
-                    new = agents.normalize_puzzle(llm.json(agents.puzzle_prompt(L, a), tier="fast", max_tokens=600))
-                except Exception as e:
-                    llm_error(e)
-                    new = None
-            if new:
-                L["puzzle"] = {"area": a, **new, "result": None, "source": "agent"}
-                persist()
-                st.rerun()
-            else:
-                st.warning("The puzzle couldn't be read; keep the sample one.")
+            for i, pat in enumerate(g["options"]):
+                with cols[i % 2]:
+                    st.plotly_chart(pattern_fig(pat), width="stretch", config={"displayModeBar": False,
+                                                                               "staticPlot": True},
+                                    key=f"{key}-fig-{i}")
+                    if st.button(f"This one: {chr(65 + i)}", key=f"{key}-pick-{i}", width="stretch"):
+                        grade_game(g, pat)
 
 
 BUILD_WORDS = {"waiting": "waiting to start", "planning": "writing today's tasks", "articles": "picking articles",

@@ -7,3 +7,4 @@ cryptography>=42
 sqlalchemy>=2.0
 psycopg2-binary>=2.9
 pytest>=8.0
+streamlit-sortables==0.3.1

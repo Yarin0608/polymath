@@ -56,6 +56,9 @@ CUSTOM_SCHEMAS = {
 }
 
 
+CHART_PATTERNS = {"rising", "falling", "diminishing", "exponential", "cycle", "spike", "diverge", "plateau"}
+
+
 def normalize_links(items, n=3) -> list:
     """Clean a model's list of further-reading links: http(s) only, no duplicates, tracking parameters removed."""
     out, seen = [], set()
@@ -220,6 +223,11 @@ def plan_prompt(s: dict, a: str, topic: str | None = None) -> str:
         "Business Review, university or government sites, major publications). Never guess or build a URL; give "
         "fewer links rather than one you are unsure of.\n"
         + ("" if custom else lessons.history_prompt(s, a, st.day(s))) + "\n"
+        'Also add "steps": three or four short steps (under 12 words each), in the order the learner would do them, '
+        'for applying today\'s idea. If a simple chart shape genuinely illustrates the idea, add "chart": '
+        '{"pattern": one of rising, falling, diminishing, exponential, cycle, spike, diverge, plateau, "statement": '
+        '"one sentence linking that shape to the idea"}; otherwise leave chart out. Both feed a daily game.\n'
+
         f"Return only JSON in this shape:\n{(CUSTOM_SCHEMAS if (custom or topic) else SCHEMAS)[kind]}"
     )
 
@@ -239,6 +247,12 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
     if links:
         reading["links"] = links
     plan = {"reading": reading, "applied_adjustment": _s(j.get("applied_adjustment"), 300) or ""}
+    steps = [_s(str(x), 90) for x in j.get("steps") or [] if _s(str(x))] if isinstance(j.get("steps"), list) else []
+    if 3 <= len(steps) <= 6 and len(set(steps)) == len(steps):
+        plan["steps"] = steps
+    ch = j.get("chart") if isinstance(j.get("chart"), dict) else {}
+    if str(ch.get("pattern", "")).lower() in CHART_PATTERNS and _s(ch.get("statement")):
+        plan["chart"] = {"pattern": str(ch["pattern"]).lower(), "statement": _s(ch["statement"], 200)}
     plan["skill"] = _s(j.get("skill"), 60) or ""
     plan["review"] = j.get("review") is True or str(j.get("review")).lower() == "true"
     plan["review_of"] = _s(j.get("review_of"), 120) or "" if plan["review"] else ""

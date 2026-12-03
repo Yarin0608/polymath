@@ -683,3 +683,40 @@ def test_quizzes_rarely_give_the_answer_away_by_length():
     assert agents.answer_is_longest(q)
     mixed = agents.shuffle_options(q)
     assert mixed["options"][mixed["answer"]] == "a much longer right answer here"
+
+
+
+def test_daily_game_types_come_from_the_readings_and_grade_correctly():
+    from polymath import games
+    s = S.demo_learner()
+    seen = {}
+    for day in range(4):
+        g = games.build(s, day)
+        seen[g["type"]] = g
+    assert set(seen) == set(games.TYPES)
+    srt = seen["sort"]
+    assert {t["text"] for t in srt["tiles"]} <= {games._short(p["reading"]["takeaway"]) for p in s["plans"].values()}
+    right = {grp: [t["text"] for t in srt["tiles"] if t["answer"] == grp] for grp in srt["groups"]}
+    assert games.score(srt, right)["performance"] == 100
+    wrong = {srt["groups"][0]: [t["text"] for t in srt["tiles"]]}
+    assert games.score(srt, wrong)["performance"] < 50
+    od = seen["order"]
+    assert od["shuffled"] != od["steps"] and games.score(od, od["steps"])["performance"] == 100
+    lb = seen["label"]
+    assert games.score(lb, {str(i + 1): [x] for i, x in enumerate(lb["steps"])})["performance"] == 100
+    ch = seen["chart"]
+    assert ch["answer"] in ch["options"] and len(set(ch["options"])) == 4
+    assert games.score(ch, ch["answer"])["performance"] == 100 and games.score(ch, "spike" if ch["answer"] != "spike" else "rising")["performance"] == 0
+    assert games.xp_for(100) == games.MAX_XP and games.xp_for(0) == 10
+
+
+def test_plans_keep_steps_and_chart_for_the_game():
+    from polymath.content import SAMPLE_PLANS
+    j = dict(SAMPLE_PLANS["fin"])
+    j["chart"] = {"pattern": "Diverge", "statement": "Lines split."}
+    p = agents.normalize_plan("fin", j)
+    assert p["steps"] == SAMPLE_PLANS["fin"]["steps"] and p["chart"] == {"pattern": "diverge", "statement": "Lines split."}
+    j["chart"] = {"pattern": "zigzag", "statement": "x"}
+    j["steps"] = ["only one"]
+    p = agents.normalize_plan("fin", j)
+    assert "chart" not in p and "steps" not in p
