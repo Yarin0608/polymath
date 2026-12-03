@@ -253,8 +253,10 @@ that data, and usage is billed to the key's account.
 **What we don't do.** No ads, no selling or sharing of data, no tracking beyond what the hosting service
 (Streamlit Community Cloud) records to run the app.
 
-**Deleting your data.** Signed-in users can click **Delete my data** in the sidebar, which removes your progress and
-any saved key. **Delete saved key** removes only the key. You can also ask the app owner through
+**Deleting your data.** Signed-in users can click **Delete my data** in the sidebar. **Delete my progress, keep my
+key** removes your name, scores, lessons, answers, topics and researched people but keeps your encrypted key, so
+you can start again without pasting it. **Delete everything, key included** removes both. **Delete saved key**
+removes only the key. You can also ask the app owner through
 [the project's GitHub page](https://github.com/Yarin0608/polymath/issues).
 """)
     if st.button("Open Polymath", type="primary"):
@@ -492,15 +494,25 @@ with st.sidebar:
                 st.logout()
             if store.enabled():
                 with st.popover("Delete my data", width="stretch"):
-                    st.write("Delete your saved progress and any saved API key from Polymath? This can't be undone.")
-                    if st.button("Delete everything", type="primary", key="del-account"):
+                    st.write("Delete what Polymath keeps about you? This can't be undone.")
+                    st.caption("**Progress** is your name, scores, lessons, answers, topics and the people you "
+                               "researched. Your saved API key is stored separately, encrypted.")
+                    keep_key = st.button("Delete my progress, keep my key", type="primary", key="del-progress",
+                                         width="stretch", disabled=not ss.get("_saved_key"),
+                                         help=None if ss.get("_saved_key") else "No key is saved to your account.")
+                    wipe = st.button("Delete everything, key included", key="del-account", width="stretch")
+                    if keep_key or wipe:
                         try:
-                            store.delete_account(account_id())
-                            ss._saved_key = None
+                            (store.delete_progress if keep_key else store.delete_account)(account_id())
+                            builder.forget(build_key())
+                            if wipe:
+                                ss._saved_key = None
                             ss.learner = S.demo_learner()
                             ss.onboarding, ss.ob_from = True, "first"
-                            ss.pop("ob", None)
-                            flash("Your data was deleted.", "ok")
+                            for k in ("ob", "open_step", "_review_result", "_reviewed_today"):
+                                ss.pop(k, None)
+                            flash("Your progress was deleted. Your saved key is still on your account." if keep_key
+                                  else "Your progress and saved key were deleted.", "ok")
                         except Exception:
                             flash("Couldn't reach the database; nothing was deleted. Try again.", "warn")
                         st.rerun()

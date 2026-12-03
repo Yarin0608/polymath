@@ -130,6 +130,17 @@ def delete_key(account: str):
         c.execute(text("DELETE FROM api_keys WHERE id=:id"), {"id": account})
 
 
+def delete_progress(account: str):
+    """Remove an account's progress and everything in it (name, scores, lessons, answers, people researched),
+    but keep its saved, encrypted API key."""
+    from sqlalchemy import text
+    eng = _eng()
+    if eng is None:
+        return
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM learner_state WHERE id=:id"), {"id": account})
+
+
 def delete_account(account: str):
     """Remove everything kept for an account: progress and any saved key."""
     from sqlalchemy import text
