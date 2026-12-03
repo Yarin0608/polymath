@@ -1098,8 +1098,8 @@ with hs:
         st.metric("Day streak", L["streak"])
         st.metric("Total XP", f"{L['xp']:,}")
         with st.container(key="pm-xp"):
-            st.metric(f"XP today · goal {I['goal']}", f"{L['xp_today']:,}")
-            st.progress(min(1.0, L["xp_today"] / I["goal"]))
+            st.metric("XP today", f"{L['xp_today']:,}")
+            st.progress(min(1.0, L["xp_today"] / I["goal"]), text=f"Goal {I['goal']}")   # the bar stops at the goal
 
 tab_today, tab_compare, tab_progress, tab_type, tab_council, tab_setup = st.tabs(
     [":material/today: Today", ":material/compare_arrows: Compare", ":material/insights: Progress",

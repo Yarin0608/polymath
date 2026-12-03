@@ -787,7 +787,7 @@ def test_small_fixes(monkeypatch):
     at = run(new_app())
     L = at.session_state["learner"]
     # XP today shows the goal in the label, so 180 over an 80 goal reads clearly
-    assert any(m.label.startswith("XP today · goal") for m in at.metric)
+    assert any(m.label == "XP today" for m in at.metric) and any("Goal " in (p.proto.text or "") for p in at.get("progress"))
     # Markdown links in a reading summary render as links
     L["plans"]["comm"]["reading"]["summary"] = "See [the guide](https://example.com/guide) first."
     L["plans"]["comm"]["prompt"]["hint"] = "Open with empathy for the reader."
