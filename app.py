@@ -1049,9 +1049,12 @@ def card_header(a):
 
 
 def finish(a, delta, result):
+    if not L.get("last_counted", True):
+        result = {**result, "detail": result.get("detail", "").split(" · ")[0] + " · XP only"}
     S.done(L, a)["ex"] = result
     persist()
-    flash(f"{A[a]['name']}: {sign(delta)}, now {S.score(L, a):.1f}", "ok")
+    flash(f"{A[a]['name']}: {sign(delta)}, now {S.score(L, a):.1f}" if L.get("last_counted", True) else
+          f"{A[a]['name']}: score already updated today, so this task earns XP only.", "ok")
     st.rerun()
 
 
@@ -1328,6 +1331,9 @@ def area_card(a):
             persist()
             st.rerun()
         st.divider()
+        if not dn.get("ex") and not S.counts_today(L, a):
+            st.caption("This area's score already moved today. This task is graded and earns XP, but the score "
+                       "only moves with the first graded task each day.")
         exercise(a, plan, dn, fkey)
         if dn.get("ex"):
             coach_chat(a, fkey)
@@ -1385,7 +1391,8 @@ def puzzle_section():
                     delta = S.apply_activity(L, a, correct / 4 * 100, f"Daily puzzle ({pz['title']}): {correct}/4", 10 + 5 * correct)
                     pz["result"] = {"picks": picks, "correct": correct}
                     persist()
-                    flash(f"{d['name']}: {sign(delta)}, now {S.score(L, a):.1f}", "ok")
+                    flash(f"{d['name']}: {sign(delta)}, now {S.score(L, a):.1f}" if L.get("last_counted", True)
+                          else f"{d['name']}: score already updated today, so the puzzle earns XP only.", "ok")
                     st.rerun()
         if LIVE and pz.get("source") == "sample" and st.button("New puzzle from agent", key=f"pz-new-{S.day(L)}"):
             with st.spinner("Making a puzzle…"):
@@ -1524,7 +1531,9 @@ with tab_progress:
         st.markdown("#### Scores over time")
         st.plotly_chart(trend(areas), width="stretch")
         st.caption("How a score moves: every task is pitched relative to your level, as in a chess rating. Beat the "
-                   "expected result at that difficulty and the score rises; fall short and it drops slightly.")
+                   "expected result at that difficulty and the score rises; fall short and it drops slightly. Gains "
+                   "get smaller as a score nears 100 (a fifth of the size at 90), and only the first graded task in "
+                   "an area each day moves its score.")
 
     st.markdown("#### Inside each area")
     pick = st.segmented_control("Area", areas, format_func=lambda a: A[a]["name"], default=areas[0] if areas else None,

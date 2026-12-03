@@ -558,3 +558,29 @@ def test_new_learners_start_at_50_and_placement_maps_30_to_70():
     assert set(score_placement({}).values()) == {30}
     easy_medium = {i: q["answer"] for i, q in enumerate(PLACEMENT) if q["level"] != "hard"}
     assert set(score_placement(easy_medium).values()) == {50}
+
+
+def test_gains_shrink_near_the_top_and_losses_near_the_bottom():
+    from polymath.scoring import update
+    _, at50 = update(50, 100, 5)
+    _, at90 = update(90, 100, 5)
+    assert at50 == 3.7 and at90 == round(3.7 * 0.2, 1)
+    _, loss10 = update(10, 0, 5)
+    _, loss50 = update(50, 0, 5)
+    assert loss50 == -2.3 and loss10 == round(-2.3 * 0.2, 1)
+    v = 50.0
+    for _ in range(90):                     # perfect answers every day for 90 days
+        v, _ = update(v, 100, 5)
+    assert 97 < v < 100
+
+
+def test_only_the_first_graded_task_each_day_moves_the_score():
+    s = S.new_learner("A", AREAS, "standard")
+    d1 = S.apply_activity(s, "soft", 100, "Quiz", 25)
+    xp = s["xp"]
+    d2 = S.apply_activity(s, "soft", 100, "Quiz again", 25)
+    assert d1 > 0 and d2 == 0 and not s["last_counted"] and s["xp"] == xp + 25
+    assert S.score(s, "soft") == 50 + d1 and "XP only" in s["log"][-1]["text"]
+    assert S.apply_activity(s, "fin", 100, "Other area", 25) > 0      # other areas still count
+    S.close_day(s)
+    assert S.counts_today(s, "soft") and S.apply_activity(s, "soft", 100, "Next day", 25) > 0

@@ -222,8 +222,20 @@ def add_xp(s, n):
     s["xp_today"] += n
 
 
+def counts_today(s, a) -> bool:
+    """Only the first graded task in an area each day moves its score; later ones earn XP only."""
+    return (s.get("scored_day") or {}).get(a) != day(s)
+
+
 def apply_activity(s, a, performance, text, xp):
-    """Score a finished exercise. performance is 0-100. Returns the score change."""
+    """Score a finished exercise. performance is 0-100. Returns the score change (0 if the area's score
+    was already updated today; s["last_counted"] says which)."""
+    s["last_counted"] = counts_today(s, a)
+    if not s["last_counted"]:
+        s["log"].append({"day": day(s), "domain": a, "text": f"{text} (XP only: score already updated today)"})
+        add_xp(s, xp)
+        return 0.0
+    s.setdefault("scored_day", {})[a] = day(s)
     offset = INTENSITY[s["intensity"]]["offset"]
     before = score(s, a)
     new, delta = update(before, performance, offset)
