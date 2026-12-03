@@ -720,3 +720,52 @@ def test_plans_keep_steps_and_chart_for_the_game():
     j["steps"] = ["only one"]
     p = agents.normalize_plan("fin", j)
     assert "chart" not in p and "steps" not in p
+
+
+
+def test_missed_questions_come_back_after_1_3_and_7_days():
+    s = S.new_learner("A", AREAS, "standard")
+    q = {"q": "Q?", "options": ["a", "b", "c", "d"], "answer": 2, "why": "c because."}
+    S.add_mistake(s, "fin", q, "Lesson")
+    S.add_mistake(s, "fin", q, "Lesson")                 # not added twice
+    assert len(s["mistakes"]) == 1 and not S.due_mistakes(s)
+    seen = []
+    for _ in range(8):
+        S.close_day(s)
+        due = S.due_mistakes(s)
+        if due:
+            seen.append(S.day(s) - 1)
+            S.review_answer(s, due[0], True)
+    assert seen == [1, 3, 7] and s["mistakes"][0]["done"]
+    S.add_mistake(s, "fin", {**q, "q": "Q2?"}, "Lesson")
+    S.close_day(s)
+    m = S.due_mistakes(s)[0]
+    S.review_answer(s, m, False)                          # wrong: starts again tomorrow
+    assert m["stage"] == 0 and m["due"] == S.day(s) + 1
+
+
+def test_writing_grader_marks_down_generic_answers():
+    p = {"task": "why free cash flow can matter more than net income", "audience": "a friend", "limit": 80}
+    generic = agents.offline_comm(p, "Communication is very important. Be clear and concise and think about "
+                                     "your audience in every situation you face.", 20)
+    specific = agents.offline_comm(p, "Net income counts sales before the cash arrives. Free cash flow is the cash "
+                                      "left after paying for equipment, so it shows what a company can really spend.", 30)
+    assert generic["relevance"] <= 2 and generic["clarity"] <= 2 and specific["relevance"] >= 3
+    assert agents.comm_performance(generic) < agents.comm_performance(specific)
+    live = agents.valid_comm({"relevance": 1, "clarity": 5, "structure": 4, "concision": 5, "accuracy": 5})
+    assert live["clarity"] == 2 and live["accuracy"] == 2
+    old = agents.valid_comm({"clarity": 4, "structure": 4, "concision": 4, "accuracy": 4})
+    assert old["relevance"] == 3                          # graders that predate the criterion still work
+    assert "relevance" in agents.comm_prompt({**p}, "x", 1) and "Generic" in agents.comm_prompt({**p}, "x", 1)
+
+
+def test_idea_round_rubric_has_four_parts_with_reasons():
+    r = agents.valid_aut({"valid": 12, "categories": 6, "originality": [2] * 12, "detail": [2] * 12,
+                          "reasons": {"ideas": "Twelve solid ideas."}}, 12)
+    assert agents.aut_performance(r)[0] == 100
+    reasons = agents.aut_reasons(r)
+    assert reasons["ideas"] == "Twelve solid ideas." and "6 different kinds" in reasons["variety"]
+    assert [k for k, *_ in agents.AUT_RUBRIC] == ["ideas", "variety", "originality", "detail"]
+    assert sum(w for *_, w in agents.AUT_RUBRIC) == 100
+    off = agents.offline_aut({}, ["a boat anchor for a toy boat in the bath", "pin"])
+    assert off["detail"] == [2, 0]

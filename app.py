@@ -1163,6 +1163,9 @@ def exercise(a, plan, dn, fkey):
                     st.warning("Answer all three questions first.")
                 else:
                     correct = sum(p == q["answer"] for p, q in zip(picks, plan["quiz"]))
+                    for p_, q in zip(picks, plan["quiz"]):
+                        if p_ != q["answer"]:
+                            S.add_mistake(L, a, q, plan["reading"]["title"])
                     delta = S.apply_activity(L, a, correct / 3 * 100, f"Quiz on {plan['reading']['title']}: {correct}/3",
                                              15 + 5 * correct)
                     finish(a, delta, {"picks": picks, "detail": f"{correct}/3 correct · {sign(delta)}"})
@@ -1173,8 +1176,8 @@ def exercise(a, plan, dn, fkey):
         st.markdown(f"**Explain {esc(p['task'])}** to {esc(p['audience'])} in {p['limit']} words or fewer.")
         if res:
             st.markdown(f"> {esc(res['text'])}")
-            rub = pd.DataFrame({"Criterion": ["Clarity", "Structure", "Concision", "Accuracy"],
-                                "Score": [res["clarity"], res["structure"], res["concision"], res["accuracy"]]})
+            crit = [k for k in agents.WRITING_CRITERIA if k in res]
+            rub = pd.DataFrame({"Criterion": [k.capitalize() for k in crit], "Score": [res[k] for k in crit]})
             st.dataframe(rub, hide_index=True, width="stretch",
                          column_config={"Score": st.column_config.ProgressColumn(min_value=0, max_value=5, format="%d / 5")})
             if res.get("feedback"):
@@ -1185,7 +1188,8 @@ def exercise(a, plan, dn, fkey):
                         else "Offline estimate; live agents grade against the rubric.") + f" {res['wc']} words.")
             return
         with st.form(f"comm-{fkey}"):
-            text = st.text_area("Your explanation", placeholder="Start with the main point.", height=140, key=f"t-{fkey}")
+            hint = p.get("hint") or f"Write for {p['audience']}, in {p['limit']} words or fewer."
+            text = st.text_area("Your explanation", placeholder=hint, height=140, key=f"t-{fkey}")
             if st.form_submit_button(f"Grade with {d['agent']}" if LIVE else "Grade (offline estimate)", type="primary"):
                 wc = agents.word_count(text)
                 if wc < 10:
@@ -1197,28 +1201,33 @@ def exercise(a, plan, dn, fkey):
                         except Exception as e:
                             llm_error(e)
                             r, mode = agents.offline_comm(p, text, wc), "offline"
-                    total = r["clarity"] + r["structure"] + r["concision"] + r["accuracy"]
+                    total = sum(r[k] for k in agents.WRITING_CRITERIA if k in r)
+                    out_of = 5 * len([k for k in agents.WRITING_CRITERIA if k in r])
                     delta = S.apply_activity(L, a, agents.comm_performance(r),
-                                             f"Explanation of {p['task']}: {wc} words against a {p['limit']}-word limit; rubric {total}/20", 25)
-                    finish(a, delta, {**r, "text": text.strip(), "wc": wc, "mode": mode, "detail": f"{total}/20 · {sign(delta)}"})
+                                             f"Explanation of {p['task']}: {wc} words against a {p['limit']}-word limit; rubric {total}/{out_of}", 25)
+                    finish(a, delta, {**r, "text": text.strip(), "wc": wc, "mode": mode, "detail": f"{total}/{out_of} · {sign(delta)}"})
 
     elif kind == "crea":
         p = plan["prompt"]
         st.markdown("<div class='pm-label'>Mini game · Idea round · 2 min</div>", unsafe_allow_html=True)
         st.markdown(f"**{esc(p['task'])}** {'Topic' if d.get('custom') or plan.get('topic') else 'Object'}: {esc(p['object'])}.")
         if res:
-            c = st.columns(3)
-            c[0].metric("Fluency", f"{res['valid']} ideas")
-            c[1].metric("Originality", f"{res['orig']:.2f}")
-            c[2].metric("Flexibility", f"{res['categories']} types")
+            parts, reasons = agents.aut_parts(res), agents.aut_reasons(res)
+            st.dataframe(pd.DataFrame([{"Part": name, "Score": round(parts[k] * w, 1), "Out of": w, "Why": reasons[k]}
+                                       for k, name, _, w in agents.AUT_RUBRIC]),
+                         hide_index=True, width="stretch",
+                         column_config={"Score": st.column_config.ProgressColumn(min_value=0, max_value=30, format="%.1f"),
+                                        "Why": st.column_config.TextColumn(width="large")})
             if res.get("feedback"):
                 st.write(res["feedback"])
             if res.get("most_original"):
                 st.markdown(f"**Most original:** {esc(res['most_original'])}")
             st.caption((f"Scored by the {d['agent']}." if res["mode"] == "live" else "Offline estimate.")
-                       + " Fluency counts toward 12 ideas; originality runs 0 to 1." +
+                       + f" Total {sum(parts[k] * w for k, _, _, w in agents.AUT_RUBRIC):.0f}/100." +
                        (f" Submitted after {res['secs']} s." if res.get("secs") else ""))
             return
+        st.markdown("**How it's scored**  \n" + "  \n".join(f"· **{name}** ({w}%): {desc}"
+                                                             for _, name, desc, w in agents.AUT_RUBRIC))
         start = ss.timers.get(fkey)
         if start is None:
             if st.button("Start the 2-minute timer", key=f"timer-{fkey}"):
@@ -1267,6 +1276,11 @@ def exercise(a, plan, dn, fkey):
                 else:
                     perf = sc["options"][pick]["score"]
                     best = max(o["score"] for o in sc["options"])
+                    if perf < best:
+                        S.add_mistake(L, a, {"q": sc["situation"] + " What's the best response?",
+                                             "options": [o["text"] for o in sc["options"]],
+                                             "answer": [o["score"] for o in sc["options"]].index(best),
+                                             "why": sc.get("debrief", "")}, plan["reading"]["title"])
                     delta = S.apply_activity(L, a, perf, f"Scenario: chose an option rated {perf} (best {best})", 25)
                     finish(a, delta, {"pick": pick, "detail": f"Rated {perf}/100 · {sign(delta)}"})
 
@@ -1602,13 +1616,17 @@ def build_watch():
 
 
 def step_list():
-    return [{"key": a, "title": A[a]["name"], "agent": A[a]["agent"]} for a in L["selected"]] + \
-           [{"key": "game", "title": "Daily game", "agent": "Mini game"}]
+    steps = [{"key": a, "title": A[a]["name"], "agent": A[a]["agent"]} for a in L["selected"]]
+    if S.due_mistakes(L) or ss.get("_reviewed_today") == S.day(L):
+        steps.append({"key": "review", "title": "Review", "agent": "Questions you missed"})
+    return steps + [{"key": "game", "title": "Daily game", "agent": "Mini game"}]
 
 
 def step_state(k, job):
     if k == "game":
         return "done" if game_done() else "todo"
+    if k == "review":
+        return "todo" if S.due_mistakes(L) else "done"
     if plan_is_stale(k):
         return "failed" if (job and job.status.get(k) == "failed") or not LIVE else "busy"
     return "done" if S.done(L, k).get("ex") else "todo"
@@ -1622,10 +1640,53 @@ def step_sub(step, state, job):
         return f"{step['agent']} {BUILD_WORDS['failed']}"
     if k == "game":
         return game_subtitle()
+    if k == "review":
+        n = len(S.due_mistakes(L))
+        return f"{n} question{'s' if n != 1 else ''} you missed on earlier days" if n else "done for today"
     res = S.done(L, k).get("ex")
     if res:
         return "done · " + res.get("detail", "")
     return f"{step['agent']} · {L['plans'][k]['reading']['title']}"
+
+
+def review_section():
+    items = S.due_mistakes(L)
+    with st.container(border=True, key="pm-review"):
+        st.markdown("<div class='pm-head' style='--c:var(--pm-accent)'><div><div class='pm-agent'>Review</div>"
+                    "<div class='pm-area'>Questions you missed</div></div></div>", unsafe_allow_html=True)
+        if not items:
+            done_ = ss.get("_review_result") or []
+            for r_ in done_:
+                st.markdown(f"{'✅' if r_['ok'] else '❌'} **{esc(r_['q'])}**  \nAnswer: {esc(r_['answer'])}"
+                            + ("" if r_["ok"] else "  \nIt comes back tomorrow."))
+                if r_.get("why"):
+                    st.caption(r_["why"])
+            if not done_:
+                st.success("Nothing left to review today.", icon="✅")
+            return
+        st.caption("Each question comes back 1, 3 and 7 days after you missed it. A right answer moves it on; a wrong "
+                   "one starts it again tomorrow. Reviews count as extra practice for their area.")
+        with st.form(f"review-{S.day(L)}"):
+            picks = [st.radio(f"{A[m['area']]['name']} · {m['q']}", range(len(m["options"])), index=None,
+                              format_func=lambda i, m=m: m["options"][i], key=f"rv-{m['id']}") for m in items]
+            if st.form_submit_button("Check answers", type="primary"):
+                if None in picks:
+                    st.warning("Answer every question first.")
+                    return
+                by_area, shown = {}, []
+                for m, p_ in zip(items, picks):
+                    ok = p_ == m["answer"]
+                    shown.append({"q": m["q"], "ok": ok, "answer": m["options"][m["answer"]], "why": m.get("why", "")})
+                    S.review_answer(L, m, ok)
+                    by_area.setdefault(m["area"], []).append(ok)
+                for a, oks in by_area.items():
+                    S.apply_activity(L, a, 100 * sum(oks) / len(oks), f"Review: {sum(oks)}/{len(oks)} right",
+                                     5 * sum(oks) + 5)
+                ss["_reviewed_today"] = S.day(L)
+                ss["_review_result"] = shown
+                persist()
+                score_pop(list(by_area)[-1])
+                st.rerun()
 
 
 def toggle_step(k):
@@ -1689,11 +1750,13 @@ with tab_today:
             continue
         if k == "game":
             game_section()
+        elif k == "review":
+            review_section()
         elif stt == "failed":
             retry_area(k, job)
         else:
             area_card(k)
-        if states[k] == "done" or (k != "game" and S.done(L, k).get("ex")) or (k == "game" and game_done()):
+        if states[k] == "done" or (k in L["plans"] and S.done(L, k).get("ex")) or (k == "game" and game_done()):
             nxt = next((x for x in steps[i + 1:] + steps[:i] if states[x["key"]] in ("todo", "failed")), None)
             if nxt:
                 st.button(f"Next: {nxt['title']} →", key=f"next-{k}", type="primary",
@@ -1734,6 +1797,11 @@ def trend(areas):
                                  line=dict(color=A[a]["color"], width=2.2)))
         fig.add_trace(go.Scatter(x=[days[-1]], y=[vals[-1]], mode="markers", showlegend=False, hoverinfo="skip",
                                  marker=dict(size=8, color=A[a]["color"], line=dict(color=PALETTE["card"], width=2))))
+        for m in (L.get("mastered") or {}).get(a, []):   # a level-up: the score restarts on the harder level
+            fig.add_trace(go.Scatter(x=[m["day"]], y=[S.MASTERY], mode="markers+text", text=[f"L{m['level'] + 1}"],
+                                     textposition="top center", showlegend=False,
+                                     marker=dict(symbol="star", size=13, color=A[a]["color"]),
+                                     hovertemplate=f"{A[a]['short']} mastered level {m['level']} on day {m['day']}<extra></extra>"))
     fig.update_layout(height=330, margin=dict(l=10, r=10, t=10, b=10), hovermode="x unified",
                       xaxis=dict(title="Day", gridcolor=PALETTE["grid"]), yaxis=dict(title="Score", gridcolor=PALETTE["grid"]),
                       legend=dict(orientation="v", x=1.01, y=1), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
@@ -1773,12 +1841,17 @@ with tab_progress:
     areas = CORE_SEL  # the radar and charts show the five foundation areas; topics are inside each one
     st.caption(f"Day {L['history'][0]['day']} to Day {S.day(L)} across the {len(areas)} foundation areas. "
                "Scores run from 0 (novice) to 100 (expert).")
+    lv = {a: S.level(L, a) for a in areas if S.level(L, a) > 1}
+    if lv:
+        st.info("Mastered: " + ", ".join(f"{A[a]['name']} (now level {n})" for a, n in lv.items())
+                + f". A score that reaches {S.MASTERY} moves the area up a level with harder tasks, restarting at "
+                  f"{S.LEVEL_START}. The radar and comparisons count a mastered level as 100.", icon="⭐")
     series = [{"name": "Start", "v": L["history"][0]["s"], "color": PALETTE["start"], "dash": "dash", "w": 1.5}]
     if HAS_TYPE:
-        best = figure_matches(S.today(L)["s"], areas)[0]
-        series.append({"name": f"{best['name']}'s shape at your level", "v": scaled_profile(best["v"], S.today(L)["s"], areas),
+        best = figure_matches(S.ratings(L), areas)[0]
+        series.append({"name": f"{best['name']}'s shape at your level", "v": scaled_profile(best["v"], S.ratings(L), areas),
                        "color": TEXT, "dash": "dot", "w": 1.6})
-    series.append({"name": f"Today (Day {S.day(L)})", "v": S.today(L)["s"], "color": ACCENT, "fill": "toself",
+    series.append({"name": f"Today (Day {S.day(L)})", "v": S.ratings(L), "color": ACCENT, "fill": "toself",
                    "fillcolor": PALETTE["you_fill"], "w": 2.4, "dots": True})
     c1, c2 = st.columns([1.1, 1], gap="large")
     with c1:
@@ -1906,7 +1979,7 @@ with tab_compare:
     st.caption("Pick anyone to compare your skill profile with: ten famous people researched ahead of time, "
                f"{len(FIGURES)} built-in role models, or anyone you add.")
     idx = people_index()
-    you = S.today(L)["s"]
+    you = S.ratings(L)
     L["compare_with"] = resolve_person_id(L.get("compare_with"), idx)
     if L.get("compare_with") not in idx:
         if HAS_TYPE:
@@ -2071,7 +2144,7 @@ def type_tab():
         f"<p style='margin:0;max-width:70ch'>{esc(t['desc'])}</p></div>", unsafe_allow_html=True)
     with tc2:
         st.plotly_chart(radar(CORE_SEL or AREAS, [
-            {"name": f"Your skills (Day {S.day(L)})", "v": S.today(L)["s"], "color": c, "fill": "toself",
+            {"name": f"Your skills (Day {S.day(L)})", "v": S.ratings(L), "color": c, "fill": "toself",
              "fillcolor": PALETTE["you_fill"], "w": 2.4, "dots": True}], height=330), width="stretch")
     st.write("")
     k1, k2, k3, k4 = st.columns(4)
@@ -2102,7 +2175,7 @@ def type_tab():
                    f"{'is' if len(L['selected']) - len(CORE_SEL) == 1 else 'are'} on your charts but not in the type.")
 
     st.markdown(f"#### Role models of {t['name']}")
-    matches = {m["name"]: m for m in figure_matches(S.today(L)["s"], CORE_SEL)}
+    matches = {m["name"]: m for m in figure_matches(S.ratings(L), CORE_SEL)}
     rc = st.columns(max(1, len(TI["role_models"])))
     for col, f in zip(rc, TI["role_models"]):
         with col, st.container(border=True):
@@ -2132,7 +2205,7 @@ with tab_type:
                      f"add {MIN_CORE - len(CORE_SEL)} more in **Setup** to get your type and role-model matches.")
         with nc2:
             st.plotly_chart(radar(CORE_SEL or AREAS, [
-                {"name": f"Your skills (Day {S.day(L)})", "v": S.today(L)["s"], "color": ACCENT, "fill": "toself",
+                {"name": f"Your skills (Day {S.day(L)})", "v": S.ratings(L), "color": ACCENT, "fill": "toself",
                  "fillcolor": PALETTE["you_fill"], "w": 2.4, "dots": True}], height=330), width="stretch")
     with st.expander("How the type is worked out"):
         st.markdown(

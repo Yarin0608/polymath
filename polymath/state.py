@@ -318,6 +318,40 @@ def why_text(ev: dict) -> str:
     return base
 
 
+# ---------------------------------------------------------------- review of mistakes
+REVIEW_DAYS = (1, 3, 7)   # a missed question comes back this many days after it was missed
+MAX_REVIEW = 5            # at most this many review questions a day
+
+
+def add_mistake(s, a, q, source):
+    """Save a question the learner got wrong. q: {"q", "options", "answer", "why"}."""
+    items = s.setdefault("mistakes", [])
+    if any(m["q"] == q["q"] and not m["done"] for m in items):
+        return
+    items.append({"id": f"{day(s)}-{len(items)}", "area": a, "q": q["q"], "options": list(q["options"]),
+                  "answer": q["answer"], "why": q.get("why", ""), "source": source, "missed": day(s),
+                  "due": day(s) + REVIEW_DAYS[0], "stage": 0, "done": False})
+    s["mistakes"] = [m for m in items if not m["done"]][-60:] + [m for m in items if m["done"]][-40:]
+
+
+def due_mistakes(s):
+    return [m for m in s.get("mistakes", []) if not m["done"] and m["due"] <= day(s)][:MAX_REVIEW]
+
+
+def review_answer(s, m, correct: bool):
+    """Right: the question comes back at the next interval (1, then 3, then 7 days after it was missed), then
+    retires. Wrong: the clock restarts from today."""
+    m["last"] = day(s)
+    if correct:
+        m["stage"] += 1
+        if m["stage"] >= len(REVIEW_DAYS):
+            m["done"] = True
+        else:
+            m["due"] = m["missed"] + REVIEW_DAYS[m["stage"]]
+    else:
+        m.update(missed=day(s), stage=0, due=day(s) + REVIEW_DAYS[0])
+
+
 def starter_plan(s, a):
     """The built-in sample tasks for an area, used when there is no AI key."""
     if a in SAMPLE_PLANS:

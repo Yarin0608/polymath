@@ -38,8 +38,8 @@ SCHEMAS = {
             '"application" question: a short situation, two rewrites or a small case, asking which is better or what '
             'to do, not a definition. Write all four options of a question at a similar length (none more than about '
             'a third longer than the others) and make the wrong ones plausible, so length and wording give nothing away.',
-    "comm": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"prompt":{"task":"what to explain, written to follow the word Explain","audience":"who it is for","limit":80},"applied_adjustment":"..."}\n'
-            '"limit" is a word limit between 50 and 120.',
+    "comm": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"prompt":{"task":"what to explain, written to follow the word Explain","audience":"who it is for","limit":80,"hint":"a short placeholder for the answer box that fits this task"},"applied_adjustment":"..."}\n'
+            '"limit" is a word limit between 50 and 120. "hint" must match the task (if the task asks to open with empathy, the hint says so).',
     "crea": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"prompt":{"object":"an everyday object with its article, e.g. a paper clip","task":"List as many unusual uses as you can."},"applied_adjustment":"..."}',
     "lead": '{"reading":{"title":"...","summary":"...","body":"...","takeaway":"...","links":[{"title":"...","source":"site or publication","url":"https://..."}]},"scenario":{"situation":"2-3 sentences describing a workplace dilemma","options":[{"text":"...","score":90}],"debrief":"2 sentences on why the best option works"},"applied_adjustment":"..."}\n'
             'Exactly 4 options. "score" is 0-100 as an experienced manager would rate the option; exactly one option scores 85 or more. Shuffle the order.',
@@ -211,6 +211,9 @@ def plan_prompt(s: dict, a: str, topic: str | None = None) -> str:
     return (
         f"You are the {d['agent']} agent in Polymath, an app that coaches one learner across several areas.\n"
         f"Area: {d['name']}. The learner's current score is {st.score(s, a):.1f} on a 0-100 scale (0 novice, 100 expert).\n"
+        + (f"The learner has mastered level {st.level(s, a) - 1} of this area and is now on level {st.level(s, a)}: "
+           "pitch everything clearly harder than a standard course, assume the fundamentals and test judgement on "
+           "realistic, messy cases.\n" if st.level(s, a) > 1 else "") +
         f"Intensity: {I['label']}. Pitch today's tasks about {abs(I['offset'])} points "
         f"{'above' if I['offset'] > 0 else 'below'} the learner's level.\n"
         f"Recent activity: {' | '.join(notes) if notes else 'none'}.{extra}\n"
@@ -287,6 +290,8 @@ def normalize_plan(a: str, j: dict, kind: str | None = None):
             limit = 80
         task = re.sub(r"^explain\s+", "", task, flags=re.I).rstrip(".")
         plan["prompt"] = {"task": task, "audience": audience, "limit": limit}
+        if _s(p.get("hint")):
+            plan["prompt"]["hint"] = _s(p["hint"], 120)
     elif kind == "crea":
         p = j.get("prompt") or {}
         obj = _s(p.get("object"), 80)
@@ -426,12 +431,15 @@ def comm_prompt(p, text, wc, agent="Rhetoric coach"):
         f"Task given to the learner: Explain {p['task']} to {p['audience']} in {p['limit']} words or fewer.\n"
         f'The learner\'s answer has {wc} words:\n"""\n{text}\n"""\n'
         "Score each criterion from 1 to 5:\n"
+        "- relevance: does it answer this exact task for this audience, using the specifics of the prompt? Generic "
+        "text that could answer many prompts scores 1-2; off-topic text scores 1.\n"
         "- clarity: would the stated audience understand it?\n"
-        "- structure: does the main point come first?\n"
+        "- structure: is it organised the way the task asks (for most tasks, the main point first)?\n"
         "- concision: within the limit and free of filler? Over the limit caps this at 3; more than 50% over caps it at 1.\n"
         "- accuracy: is the content correct?\n"
-        'Return only JSON: {"clarity":1,"structure":1,"concision":1,"accuracy":1,'
-        '"feedback":"two sentences specific to this answer","better_opening":"a rewritten first sentence that leads with the main point"}'
+        "A generic or off-topic answer (relevance 1-2) can't score above 2 on clarity or accuracy.\n"
+        'Return only JSON: {"relevance":1,"clarity":1,"structure":1,"concision":1,"accuracy":1,'
+        '"feedback":"two sentences specific to this answer","better_opening":"a rewritten first sentence that does what the task asks"}'
     )
 
 
@@ -439,17 +447,34 @@ def valid_comm(j):
     if not isinstance(j, dict):
         return None
     out = {}
-    for k in ("clarity", "structure", "concision", "accuracy"):
+    for k in WRITING_CRITERIA:
         try:
             v = int(round(float(j.get(k))))
         except (TypeError, ValueError):
-            return None
+            if k == "relevance":   # older graders didn't return it
+                v = 3
+            else:
+                return None
         if not 1 <= v <= 5:
             return None
         out[k] = v
+    if out["relevance"] <= 2:      # a generic or off-topic answer can't be clear or accurate about the task
+        out["clarity"], out["accuracy"] = min(out["clarity"], 2), min(out["accuracy"], 2)
     out["feedback"] = _s(j.get("feedback"), 500) or ""
     out["better_opening"] = _s(j.get("better_opening"), 300) or ""
     return out
+
+
+WRITING_CRITERIA = ("relevance", "clarity", "structure", "concision", "accuracy")
+_GENERIC = set("""thing things stuff important really very good great basically generally overall many lot lots
+various key aspects aspect""".split())
+
+
+def task_overlap(p, text) -> float:
+    """Share of the task's content words the answer uses: a rough offline check that it addresses this prompt."""
+    from .lessons import _words
+    task = _words(f"{p['task']} {p['audience']}")
+    return len(task & _words(text)) / len(task) if task else 1.0
 
 
 def offline_comm(p, text, wc):
@@ -459,9 +484,16 @@ def offline_comm(p, text, wc):
     concision = 5 if over == 0 else 4 if over <= 10 else 3 if over <= 25 else 2 if over <= p["limit"] / 2 else 1
     clarity = 4 if avg_len <= 18 else 3 if avg_len <= 26 else 2
     structure = 4 if word_count(sentences[0] if sentences else "") <= 22 else 3
-    return {"clarity": clarity, "structure": structure, "concision": concision, "accuracy": 3,
-            "feedback": f"Estimated from length and sentence structure only: average sentence {round(avg_len)} words. "
-                        "Accuracy isn't checked offline, so it is set to 3.",
+    ov = task_overlap(p, text)
+    relevance = 1 if ov < 0.15 else 2 if ov < 0.3 else 3 if ov < 0.5 else 4
+    accuracy = 3 if relevance > 2 else 2
+    if relevance <= 2:
+        clarity = min(clarity, 2)
+    return {"relevance": relevance, "clarity": clarity, "structure": structure, "concision": concision,
+            "accuracy": accuracy,
+            "feedback": f"Estimated from length, sentence structure and how much of the task it addresses "
+                        f"({round(ov * 100)}% of the task's key words): average sentence {round(avg_len)} words. "
+                        "Accuracy isn't checked offline.",
             "better_opening": ""}
 
 
@@ -476,7 +508,8 @@ def grade_writing(llm, p, text, agent="Rhetoric coach"):
 
 
 def comm_performance(r):
-    return (r["clarity"] + r["structure"] + r["concision"] + r["accuracy"]) / 20 * 100
+    keys = [k for k in WRITING_CRITERIA if k in r]
+    return sum(r[k] for k in keys) / (5 * len(keys)) * 100
 
 
 def aut_prompt(p, ideas, agent="Creativity coach"):
@@ -484,10 +517,15 @@ def aut_prompt(p, ideas, agent="Creativity coach"):
     return (
         f"You are the {agent} agent in Polymath, scoring a timed idea round in the Alternative Uses format.\n"
         f"Task: {p['task']} Subject: {p['object']}. The learner's ideas, one per line:\n{lines}\n"
-        "Rate each idea's originality: 0 = common answer, 1 = uncommon, 2 = rare and clever. Count valid ideas "
-        "(real, distinct answers to the task). Count distinct categories of idea (flexibility).\n"
-        'Return only JSON: {"valid":0,"originality":[one integer per idea, in order],"categories":0,'
-        '"feedback":"one or two sentences","most_original":"the most original idea, copied"}'
+        "Score four things:\n"
+        "- valid: how many ideas are real, distinct answers to this task (off-topic or repeated ideas don't count)\n"
+        "- categories: how many distinct kinds of idea there are (variety)\n"
+        "- originality: for each idea, 0 = common answer, 1 = uncommon, 2 = rare and clever\n"
+        "- detail: for each idea, 0 = a bare word or two, 1 = says what it does, 2 = says how or why it works\n"
+        'Return only JSON: {"valid":0,"categories":0,"originality":[one integer per idea, in order],'
+        '"detail":[one integer per idea, in order],"reasons":{"ideas":"one line","variety":"one line",'
+        '"originality":"one line","detail":"one line"},"feedback":"one or two sentences",'
+        '"most_original":"the most original idea, copied"}'
     )
 
 
@@ -501,8 +539,11 @@ def valid_aut(j, n):
         except (TypeError, ValueError):
             return default
     orig = [max(0, min(2, to_int(v, 0))) for v in j["originality"][:n]]
-    return {"valid": max(0, min(n, to_int(j.get("valid"), n))), "originality": orig,
+    detail = [max(0, min(2, to_int(v, 0))) for v in (j.get("detail") or [])[:n]] if isinstance(j.get("detail"), list) else []
+    reasons = j.get("reasons") if isinstance(j.get("reasons"), dict) else {}
+    return {"valid": max(0, min(n, to_int(j.get("valid"), n))), "originality": orig, "detail": detail,
             "categories": max(1, min(n, to_int(j.get("categories"), 1))),
+            "reasons": {k: _s(reasons.get(k), 200) or "" for k in ("ideas", "variety", "originality", "detail")},
             "feedback": _s(j.get("feedback"), 400) or "", "most_original": _s(j.get("most_original"), 200) or ""}
 
 
@@ -513,9 +554,12 @@ COMMON_USES = ["hold", "paper", "bookmark", "lock", "pick", "reset", "sim", "hoo
 def offline_aut(p, ideas):
     orig = [0 if any(w in x.lower() for w in COMMON_USES) else 1 for x in ideas]
     firsts = {x.lower().split()[0] for x in ideas if x.split()}
-    return {"valid": len(ideas), "originality": orig, "categories": max(1, min(len(firsts), len(ideas))),
-            "feedback": "Estimated offline: originality only checks a short list of common answers, and categories "
-                        "are approximated from each idea's first word.", "most_original": ""}
+    detail = [2 if len(x.split()) >= 8 else 1 if len(x.split()) >= 4 else 0 for x in ideas]
+    return {"valid": len(ideas), "originality": orig, "detail": detail,
+            "categories": max(1, min(len(firsts), len(ideas))), "reasons": {},
+            "feedback": "Estimated offline: originality only checks a short list of common answers, categories are "
+                        "approximated from each idea's first word, and detail from each idea's length.",
+            "most_original": ""}
 
 
 def score_ideas(llm, p, ideas, agent="Creativity coach"):
@@ -526,9 +570,35 @@ def score_ideas(llm, p, ideas, agent="Creativity coach"):
     return offline_aut(p, ideas), "offline"
 
 
+# The idea-round rubric, shown before the round and as a scorecard after it.
+AUT_RUBRIC = [("ideas", "Number of ideas", "valid, distinct ideas, up to 12", 30),
+              ("variety", "Variety", "different kinds of idea, up to 6", 20),
+              ("originality", "Originality", "how unusual each idea is, 0 to 2", 30),
+              ("detail", "Detail", "how far each idea says what it does and how, 0 to 2", 20)]
+
+
+def aut_parts(r) -> dict:
+    """Each rubric part as a 0-1 fraction."""
+    detail = r.get("detail")
+    return {"ideas": min(r["valid"] / 12, 1), "variety": min(r["categories"] / 6, 1),
+            "originality": mean(r["originality"]) / 2 if r["originality"] else 0,
+            "detail": (mean(detail) / 2 if detail else 0.5)}
+
+
+def aut_reasons(r) -> dict:
+    """One line per rubric part: the grader's reason, or one built from the numbers."""
+    parts, given = aut_parts(r), r.get("reasons") or {}
+    built = {"ideas": f"{r['valid']} valid ideas out of the 12 that earn full marks.",
+             "variety": f"{r['categories']} different kinds of idea; 6 earns full marks.",
+             "originality": f"Average originality {parts['originality'] * 2:.1f} of 2.",
+             "detail": (f"Average detail {parts['detail'] * 2:.1f} of 2." if r.get("detail")
+                        else "Not scored for this round, so counted as half.")}
+    return {k: given.get(k) or built[k] for k in built}
+
+
 def aut_performance(r):
-    orig = mean(r["originality"]) / 2 if r["originality"] else 0
-    return min(r["valid"] / 12, 1) * 40 + orig * 35 + min(r["categories"] / 6, 1) * 25, orig
+    parts = aut_parts(r)
+    return sum(parts[k] * w for k, _, _, w in AUT_RUBRIC), parts["originality"]
 
 
 def practice_performance(minutes, target, quality):

@@ -755,3 +755,27 @@ def test_daily_game_is_visual_and_counts_even_when_the_area_is_done(monkeypatch)
     L = at.session_state["learner"]
     assert L["game"]["result"]["performance"] == 100 and L["history"][-1]["s"][a] > before
     assert any(":green[" in t.value for t in at.toast)
+
+
+
+def test_missed_quiz_questions_come_back_for_review(monkeypatch):
+    no_keys(monkeypatch)
+    at = open_step(run(new_app()), "fin")
+    quiz = at.session_state["learner"]["plans"]["fin"]["quiz"]
+    for r, q in zip([r for r in at.radio if r.key and r.key.startswith("q-fin-")], quiz):
+        r.set_value((q["answer"] + 1) % 4)                       # all wrong
+    [b for b in at.button if b.label == "Check answers"][0].click()
+    run(at)
+    assert len(at.session_state["learner"]["mistakes"]) == 3
+    [b for b in at.button if b.label.startswith("Close out Day")][0].click()
+    run(at)
+    assert [b for b in at.button if b.key == "step-review"]
+    at = open_step(at, "review")
+    for r in [r for r in at.radio if r.key and r.key.startswith("rv-")]:
+        m = next(m for m in at.session_state["learner"]["mistakes"] if f"rv-{m['id']}" == r.key)
+        r.set_value(m["answer"])
+    [b for b in at.button if b.label == "Check answers"][0].click()
+    run(at)
+    ms = at.session_state["learner"]["mistakes"]
+    assert all(m["stage"] == 1 and m["due"] == m["missed"] + 3 for m in ms)
+    assert any("✅" in m.value for m in at.markdown)
