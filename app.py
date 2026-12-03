@@ -231,6 +231,27 @@ def appearance_toggle(place="sidebar"):
 _restore_after_theme_switch()
 
 
+def default_to_day():
+    """Day is the default. Streamlit follows the device's setting until someone picks a theme, so a phone in dark
+    mode would open at night: on the first run of a session in night mode, if the browser holds no saved choice
+    (or only "System"), switch to day once, keeping the session as switch_theme does. A chosen Night stays."""
+    if not DARK or ss.get("_theme_checked"):
+        return
+    ss._theme_checked = True
+    token = os.urandom(12).hex()
+    _theme_stash()[token] = (time.time(), {k: ss[k] for k in THEME_KEYS if k in ss})
+    st.html(
+        "<script>const k = 'stActiveTheme-' + window.location.pathname + '-v2'; let v = null;\n"
+        "try { v = JSON.parse(localStorage.getItem(k)); } catch (e) {}\n"
+        "if (!v || v === 'System') { try { localStorage.setItem(k, JSON.stringify('Light')); } catch (e) {}\n"
+        f"  const u = new URL(window.location.href); u.searchParams.set('restore', '{token}');\n"
+        "  window.location.replace(u.toString()); }</script>",
+        unsafe_allow_javascript=True)
+
+
+default_to_day()
+
+
 def privacy_page():
     """Linked from Google's sign-in screen, so it must work without signing in."""
     st.markdown("""
